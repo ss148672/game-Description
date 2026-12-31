@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>الباكرومز VR</title>
+<style>body{margin:0;background:#123;font-family:sans-serif;color:#fff}
+#i{position:fixed;top:0;right:0;left:0;padding:12px;background:#0009;text-align:center}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="i">🚪 اهرب من 5 مراحل — دوّر الباب الأخضر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
+<script type="module">
+import * as THREE from 'three';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+
+const V = THREE.Vector3;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 15, 45);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
+camera.position.set(0, 1.5, 0);
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+addEventListener('resize', () => {camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);});
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 2));
+
+const boxes = [];
+const C = 3, H = 3;                       // حجم الخلية وارتفاع السقف
+const LEVELS = [
+  {name:'الردهة الصفراء', n:11, monsters:1, speed:0.9, wall:0xc9b458, floor:0x8a7a3a, sky:0x3a3418, light:2.2},
+  {name:'المستودع',       n:13, monsters:2, speed:1.1, wall:0x8c8c88, floor:0x55554f, sky:0x1c1c1c, light:1.7},
+  {name:'المسبح',         n:13, monsters:2, speed:1.4, wall:0xbfe3e6, floor:0x3b8f9c, sky:0x123a40, light:1.6},
+  {name:'الأنابيب',       n:15, monsters:3, speed:1.6, wall:0x7a4a36, floor:0x38241c, sky:0x140a06, light:1.3},
+  {name:'الظلام',         n:17, monsters:4, speed:1.8, wall:0x4a4438, floor:0x1f1c17, sky:0x000000, light:0.8},
+];
+const light = new THREE.HemisphereLight(0xffffff, 0x554422, 2); scene.add(light);
+scene.children.filter(o => o.isHemisphereLight && o !== light).forEach(o => scene.remove(o));
+const world = new THREE.Group(); scene.add(world);
+const cube = new THREE.BoxGeometry(1,1,1);
+let level = 0, grid, exitPos, startPos, monsters = [], needSpawn = true, grace = 0;
+
+function solid(x,y,z,w,h,d){ boxes.push(new THREE.Box3().setFromCenterAndSize(new V(x,y,z), new V(w,h,d))); }
+function block(x,y,z,w,h,d,mat){
+  const m = new THREE.Mesh(cube, mat); m.scale.set(w,h,d); m.position.set(x,y,z); world.add(m); return m;
+}
+const DIRS = [[1,0],[-1,0],[0,1],[0,-1]];
+function makeMaze(n){
+  const g = Array.from({length:n}, () => Array(n).fill(1));
+  const stack = [[1,1]]; g[1][1] = 0;
+  while (stack.length) {
+    const [x,z] = stack.at(-1);
+    const next = DIRS.map(([a,b]) => [x+2*a, z+2*b, x+a, z+b]).filter(([p,q]) => p>0 && q>0 && p<n-1 && q<n-1 && g[p][q]);
+    if (!next.length) { stack.pop(); continue; }
+    const [p,q,a,b] = next[Math.random()*next.length|0];
+    g[a][b] = g[p][q] = 0; stack.push([p,q]);
+  }
+  // فتحات زيادة عشان تقدر تلف حول الوحش
+  for (let x=1;x<n-1;x++) for (let z=1;z<n-1;z++) if (g[x][z] && (x+z)%2 && Math.random()<0.25) g[x][z] = 0;
+  return g;
+}
+function distances(from){
+  const d = grid.map(r => r.map(() => Infinity)), q = [from]; d[from[0]][from[1]] = 0;
+  for (let i=0;i<q.length;i++) {
+    const [x,z] = q[i];
+    for (const [a,b] of DIRS) if (grid[x+a]?.[z+b] === 0 && d[x+a][z+b] === Infinity) { d[x+a][z+b] = d[x][z]+1; q.push([x+a,z+b]); }
+  }
+  return {d, q};
+}
+const cellOf = p => [Math.round(p.x/C), Math.round(p.z/C)];
+const center = ([x,z]) => new V(x*C, 0, z*C);
+
+const skin = new THREE.MeshLambertMaterial({color:0x0b0b0b});
+const eye = new THREE.MeshBasicMaterial({color:0xff1100, fog:false});
+function makeMonster(){
+  const m = new THREE.Group();
+  const part = (geo,mat,x,y,z) => { const p = new THREE.Mesh(geo,mat); p.position.set(x,y,z); m.add(p); };
+  part(new THREE.CapsuleGeometry(0.22,1.0,4,8), skin, 0,1.25,0);
+  part(new THREE.SphereGeometry(0.24,12,10), skin, 0,2.15,0);
+  for (const s of [-1,1]) {
+    part(new THREE.SphereGeometry(0.04,8,6), eye, s*0.09,2.2,0.22);
+    part(new THREE.CylinderGeometry(0.06,0.04,1.4), skin, s*0.36,1.1,0);
+    part(new THREE.CylinderGeometry(0.09,0.06,0.7), skin, s*0.13,0.35,0);
+  }
+  world.add(m); return m;
+}
+
+function build(){
+  const L = LEVELS[level], n = L.n;
+  world.clear(); boxes.length = 0;
+  scene.background = new THREE.Color(L.sky); scene.fog = new THREE.Fog(L.sky, 4, 24); light.intensity = L.light;
+  grid = makeMaze(n);
+  const mid = (n-1)*C/2, size = n*C;
+  const wallMat = new THREE.MeshLambertMaterial({color:L.wall});
+  block(mid,-1,mid,size,2,size, new THREE.MeshLambertMaterial({color:L.floor})); solid(mid,-1,mid,size,2,size);
+  block(mid,H+1,mid,size,2,size, new THREE.MeshLambertMaterial({color:new THREE.Color(L.wall).multiplyScalar(0.6)})); solid(mid,H+1,mid,size,2,size);
+  const lamp = new THREE.MeshBasicMaterial({color:0xfff6c8});
+  for (let x=0;x<n;x++) for (let z=0;z<n;z++) {
+    if (grid[x][z]) { block(x*C,H/2,z*C,C,H,C,wallMat); solid(x*C,H/2,z*C,C,H,C); }
+    else if (x%2 && z%2 && Math.random() > level*0.18) block(x*C,H-0.02,z*C,1.2,0.04,0.5,lamp);
+  }
+  const {d,q} = distances([1,1]);
+  startPos = center([1,1]);
+  const far = q.at(-1); exitPos = center(far);
+  block(exitPos.x,1.1,exitPos.z,1,2.2,0.25, new THREE.MeshBasicMaterial({color:0x22ff66, fog:false}));
+  const max = d[far[0]][far[1]];
+  const spots = q.filter(([x,z]) => d[x][z] >= max*0.5);
+  monsters = Array.from({length:L.monsters}, () => {
+    const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? far;
+    const mesh = makeMonster(); mesh.position.copy(center(cell));
+    return {mesh, cell, target:null};
+  });
+}
+
+// لوحة الرسائل قدام عينك
+const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
+const tex = new THREE.CanvasTexture(canvas);
+const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.7,0.175), new THREE.MeshBasicMaterial({map:tex, transparent:true, depthTest:false, fog:false}));
+sign.position.set(0,0.22,-1); sign.renderOrder = 10; sign.visible = false; camera.add(sign);
+let signTime = 0;
+function say(text, color='#fd0', secs=3.5){
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#000c'; c.clearRect(0,0,512,128); c.fillRect(0,0,512,128);
+  c.fillStyle = color; c.font = 'bold 40px sans-serif'; c.textAlign = 'center'; c.direction = 'rtl';
+  c.fillText(text, 256, 78, 490); tex.needsUpdate = true; sign.visible = true; signTime = secs;
+}
+
+// اللوبي: غرفة أمان فيها عداد دقيقة
+const LOBBY_SECONDS = 60;
+let inLobby = true, timer = LOBBY_SECONDS, shownSecs = -1;
+const boardCanvas = document.createElement('canvas'); boardCanvas.width = 512; boardCanvas.height = 256;
+const boardTex = new THREE.CanvasTexture(boardCanvas);
+const board = new THREE.Mesh(new THREE.PlaneGeometry(4,2), new THREE.MeshBasicMaterial({map:boardTex, fog:false}));
+function drawBoard(){
+  const secs = Math.max(0, Math.ceil(timer));
+  if (secs === shownSecs) return; shownSecs = secs;
+  const c = boardCanvas.getContext('2d');
+  c.fillStyle = '#111'; c.fillRect(0,0,512,256);
+  c.textAlign = 'center'; c.direction = 'rtl'; c.fillStyle = '#fd0';
+  c.font = 'bold 44px sans-serif'; c.fillText(`المرحلة ${level+1} تبدأ بعد`, 256, 70);
+  c.font = 'bold 130px sans-serif'; c.fillText(secs, 256, 210); boardTex.needsUpdate = true;
+}
+function buildLobby(){
+  inLobby = true; timer = LOBBY_SECONDS; shownSecs = -1;
+  world.clear(); boxes.length = 0; monsters = [];
+  scene.background = new THREE.Color(0x3a3418); scene.fog = new THREE.Fog(0x3a3418, 10, 40); light.intensity = 2.2;
+  const n = 5, mid = (n-1)*C/2, size = n*C;
+  const floor = new THREE.MeshLambertMaterial({color:0x8a7a3a}), wall = new THREE.MeshLambertMaterial({color:0xc9b458});
+  block(mid,-1,mid,size,2,size,floor); solid(mid,-1,mid,size,2,size);
+  block(mid,H+1,mid,size,2,size,wall); solid(mid,H+1,mid,size,2,size);
+  for (let x=0;x<n;x++) for (let z=0;z<n;z++) if (x===0 || z===0 || x===n-1 || z===n-1) { block(x*C,H/2,z*C,C,H,C,wall); solid(x*C,H/2,z*C,C,H,C); }
+  block(3,0.3,3,1.5,0.6,1.5,floor); solid(3,0.3,3,1.5,0.6,1.5);        // صناديق تتمرن عليها
+  block(9,0.6,3,1.5,1.2,1.5,floor); solid(9,0.6,3,1.5,1.2,1.5);
+  startPos = new V(mid,0,mid+2);
+  board.position.set(mid,1.7,C/2+0.02); world.add(board); drawBoard();
+}
+buildLobby();
+
+const HAND_R = 0.09, ARM = 1.35, MAX_SPEED = 6;
+const fur = new THREE.MeshLambertMaterial({color:0x5a3a22});
+const hands = [0,1].map(i => {
+  const c = renderer.xr.getController(i), mesh = new THREE.Mesh(new THREE.SphereGeometry(HAND_R,16,12), fur);
+  const h = {c, mesh, anchor:null, n:new V(), src:null};
+  c.addEventListener('connected', e => h.src = e.data);
+  c.addEventListener('disconnected', () => {h.src = null; h.anchor = null;});
+  rig.add(c); scene.add(mesh); return h;
+});
+
+// يخرج الكرة من الصناديق، ويرجع اتجاه السطح إذا صار تصادم
+function collide(p, r){
+  let normal = null;
+  for (const b of boxes) {
+    const q = b.clampPoint(p, new V()), d = p.distanceTo(q);
+    if (d >= r) continue;
+    let n, push;
+    if (d > 1e-6) { n = p.clone().sub(q).divideScalar(d); push = r - d; }
+    else {
+      const faces = ['x','y','z'].flatMap(a => [[a,-1,p[a]-b.min[a]], [a,1,b.max[a]-p[a]]]).sort((u,v) => u[2]-v[2]);
+      const [axis, sign, dist] = faces[0];
+      n = new V(); n[axis] = sign; push = dist + r;
+    }
+    p.addScaledVector(n, push); normal = n;
+  }
+  return normal;
+}
+
+const vel = new V(), clock = new THREE.Clock();
+let turned = false, wasAnchored = false;
+const headPos = () => { rig.updateMatrixWorld(true); return camera.getWorldPosition(new V()); };
+
+function update(dt){
+  let head = headPos();
+
+  // دوران بالعصا اليمين
+  const right = hands.find(h => h.src?.handedness === 'right');
+  const x = right?.src.gamepad?.axes[2] ?? 0;
+  if (Math.abs(x) > 0.7 && !turned) {
+    const a = -Math.sign(x) * Math.PI/6, up = new V(0,1,0);
+    rig.position.sub(head).applyAxisAngle(up, a).add(head); rig.rotateY(a); vel.applyAxisAngle(up, a);
+    hands.forEach(h => h.anchor = null); head = headPos();
+  }
+  turned = Math.abs(x) > 0.7;
+
+  const move = new V(); let count = 0;
+  for (const h of hands) {
+    if (!h.src) { h.mesh.visible = false; continue; }
+    h.mesh.visible = true;
+    const want = h.c.getWorldPosition(new V()).sub(head).multiplyScalar(ARM).add(head);
+    if (h.anchor) {
+      const off = want.clone().sub(h.anchor);
+      if (off.dot(h.n) > 0.006 || off.length() > 0.8) h.anchor = null;
+    }
+    if (!h.anchor) {
+      const p = want.clone(), n = collide(p, HAND_R);
+      if (n) { h.anchor = p; h.n.copy(n); }
+    }
+    if (h.anchor) { move.add(h.anchor).sub(want); count++; }
+    h.mesh.position.copy(h.anchor ?? want);
+  }
+
+  if (count) {
+    move.divideScalar(count);
+    rig.position.add(move);
+    vel.lerp(move.divideScalar(dt), 0.35).clampLength(0, MAX_SPEED);
+    wasAnchored = true;
+  } else {
+    if (wasAnchored) vel.multiplyScalar(1.2).clampLength(0, MAX_SPEED);
+    wasAnchored = false;
+    vel.y -= 9.8*dt;
+    rig.position.addScaledVector(vel, dt);
+  }
+
+  // تصادم الرأس والجسم
+  for (const [drop, r] of [[0,0.18],[0.5,0.22]]) {
+    const before = headPos(); before.y -= drop;
+    const p = before.clone(), n = collide(p, r);
+    if (!n) continue;
+    rig.position.add(p.sub(before));
+    const into = vel.dot(n);
+    if (into < 0) vel.addScaledVector(n, -into);
+    if (n.y > 0.7 && !count) { vel.x *= 0.85; vel.z *= 0.85; }
+  }
+
+  head = headPos();
+  if (head.y < -3 || head.y > H+1) needSpawn = true;
+
+  if (inLobby) {
+    timer -= dt; drawBoard();
+    if (timer <= 0) { inLobby = false; sign.visible = false; build(); needSpawn = true; }
+    return;
+  }
+
+  // الباب
+  if (Math.hypot(head.x-exitPos.x, head.z-exitPos.z) < 0.9) {
+    hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 150));
+    if (level === LEVELS.length-1) { level = 0; buildLobby(); say('مبروك! هربت من الباكرومز 🎉', '#3f6', 8); }
+    else { level++; buildLobby(); say('عديت المرحلة! 👏', '#3f6'); }
+    needSpawn = true;
+    return;
+  }
+
+  // الوحوش
+  grace -= dt;
+  if (grace > 0) return;
+  const pc = cellOf(head);
+  if (grid[pc[0]]?.[pc[1]] !== 0) return;
+  const {d} = distances(pc);
+  for (const m of monsters) {
+    const p = m.mesh.position;
+    if (!m.target) {
+      const [x,z] = m.cell;
+      const best = DIRS.map(([a,b]) => [x+a,z+b]).filter(([a,b]) => grid[a]?.[b] === 0).sort((u,v) => d[u[0]][u[1]] - d[v[0]][v[1]])[0];
+      m.target = (x === pc[0] && z === pc[1]) ? m.cell : best;
+    }
+    const same = m.cell[0] === pc[0] && m.cell[1] === pc[1];
+    const goal = same ? new V(head.x,0,head.z) : center(m.target);
+    const step = goal.sub(p), len = step.length(), move = LEVELS[level].speed*dt;
+    if (len > 0.001) { m.mesh.rotation.y = Math.atan2(step.x, step.z); p.addScaledVector(step, Math.min(1, move/len)); }
+    if (len <= move || same) { m.cell = same ? cellOf(p) : m.target; m.target = null; }
+    if (Math.hypot(head.x-p.x, head.z-p.z) < 0.6) {
+      hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 400));
+      buildLobby(); needSpawn = true; say('مسكك الوحش! ارجع حاول', '#f55');
+      return;
+    }
+  }
+}
+
+function spawn(){
+  rig.position.set(0,0,0);
+  const head = headPos();
+  rig.position.set(startPos.x - head.x, 0, startPos.z - head.z);
+  vel.set(0,0,0); wasAnchored = false; hands.forEach(h => h.anchor = null);
+  grace = 6; needSpawn = false;
+  if (!sign.visible) say(inLobby ? 'اللوبي — استعد!' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
+}
+
+renderer.xr.addEventListener('sessionstart', () => needSpawn = true);
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 1/30);
+  if (renderer.xr.isPresenting && dt > 0) {
+    renderer.xr.updateCamera(camera);
+    if (needSpawn) spawn(); else update(dt);
+    if ((signTime -= dt) <= 0) sign.visible = false;
+  }
+  renderer.render(scene, camera);
+});
+</script></body></html>
