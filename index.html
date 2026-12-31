@@ -6,7 +6,7 @@
 #i{position:fixed;top:0;right:0;left:0;padding:12px;background:#0009;text-align:center}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="i">🚪 اهرب من 5 مراحل — دوّر الباب الأخضر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
+<div id="i">🚪 اهرب من 5 مراحل — دوّر الباب الأخضر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>🎤 اسمح للمايك — الوحش يسمعك ويسرع!<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
 <script type="module">
 import * as THREE from 'three';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
@@ -70,19 +70,52 @@ function distances(from){
 const cellOf = p => [Math.round(p.x/C), Math.round(p.z/C)];
 const center = ([x,z]) => new V(x*C, 0, z*C);
 
-const skin = new THREE.MeshLambertMaterial({color:0x0b0b0b});
-const eye = new THREE.MeshBasicMaterial({color:0xff1100, fog:false});
+const skin = new THREE.MeshLambertMaterial({color:0x050505});
+const eye = new THREE.MeshBasicMaterial({color:0xff0000, fog:false});
+const bone = new THREE.MeshLambertMaterial({color:0xe8e0c8, emissive:0x2a2820});
+const blood = new THREE.MeshBasicMaterial({color:0x8a0000});
 function makeMonster(){
   const m = new THREE.Group();
-  const part = (geo,mat,x,y,z) => { const p = new THREE.Mesh(geo,mat); p.position.set(x,y,z); m.add(p); };
-  part(new THREE.CapsuleGeometry(0.22,1.0,4,8), skin, 0,1.25,0);
-  part(new THREE.SphereGeometry(0.24,12,10), skin, 0,2.15,0);
-  for (const s of [-1,1]) {
-    part(new THREE.SphereGeometry(0.04,8,6), eye, s*0.09,2.2,0.22);
-    part(new THREE.CylinderGeometry(0.06,0.04,1.4), skin, s*0.36,1.1,0);
-    part(new THREE.CylinderGeometry(0.09,0.06,0.7), skin, s*0.13,0.35,0);
+  const part = (geo,mat,x,y,z,rx=0,rz=0) => { const p = new THREE.Mesh(geo,mat); p.position.set(x,y,z); p.rotation.set(rx,0,rz); m.add(p); return p; };
+  part(new THREE.CapsuleGeometry(0.2,1.0,4,8), skin, 0,1.25,0);
+  part(new THREE.SphereGeometry(0.32,14,12), skin, 0,2.15,0);                  // راس أسود
+  for (let i=0;i<4;i++) part(new THREE.TorusGeometry(0.22,0.025,6,14,Math.PI), bone, 0,1.05+i*0.17,0.04, Math.PI/2);  // ضلوع
+  part(new THREE.CylinderGeometry(0.03,0.03,0.75), bone, 0,1.3,0.23);
+  part(new THREE.BoxGeometry(0.3,0.1,0.06), blood, 0,2.0,0.28);                // فم
+  for (let i=0;i<6;i++) {
+    part(new THREE.ConeGeometry(0.022,0.08,5), bone, -0.125+i*0.05, 2.02, 0.32, Math.PI);
+    part(new THREE.ConeGeometry(0.018,0.06,5), bone, -0.125+i*0.05, 1.95, 0.32);
   }
+  for (const s of [-1,1]) {
+    part(new THREE.SphereGeometry(0.07,10,8), eye, s*0.12,2.22,0.28);
+    part(new THREE.ConeGeometry(0.07,0.35,6), bone, s*0.22,2.48,0, 0, -s*0.5);  // قرون عظم
+    part(new THREE.CylinderGeometry(0.06,0.035,1.5), skin, s*0.42,1.1,0.05, 0, s*0.18);
+    for (let k=-1;k<=1;k++) part(new THREE.ConeGeometry(0.025,0.28,5), bone, s*0.55+k*0.06, 0.24, 0.07, Math.PI);  // مخالب
+    part(new THREE.CylinderGeometry(0.09,0.05,0.75), skin, s*0.13,0.37,0);
+  }
+  const drops = Array.from({length:10}, (_,i) => {
+    const from = i < 5 ? [(Math.random()-0.5)*0.25, 1.95, 0.32] : [(i%2 ? 0.55 : -0.55), 0.6, 0.08];
+    const d = part(new THREE.SphereGeometry(0.028,6,5), blood, ...from);
+    d.userData = {top:from[1]}; d.position.y = Math.random()*from[1];
+    return d;
+  });
+  const pool = part(new THREE.CircleGeometry(0.4,16), blood, 0,0.015,0, -Math.PI/2);
+  m.userData.drops = drops;
   world.add(m); return m;
+}
+
+// المايك: الصوت يتحلل داخل الجهاز فقط، ما ينحفظ ولا ينرسل
+let audio, analyser, heard = 0;
+const samples = new Float32Array(1024), HEAR_AT = 0.06;
+navigator.mediaDevices?.getUserMedia({audio:{echoCancellation:true}}).then(stream => {
+  audio = new AudioContext(); analyser = audio.createAnalyser(); analyser.fftSize = 1024;
+  audio.createMediaStreamSource(stream).connect(analyser);
+}).catch(() => {});
+addEventListener('click', () => audio?.resume());
+function volume(){
+  if (!analyser) return 0;
+  analyser.getFloatTimeDomainData(samples);
+  return Math.sqrt(samples.reduce((t,v) => t+v*v, 0) / samples.length);
 }
 
 function build(){
@@ -140,28 +173,107 @@ function drawBoard(){
   c.font = 'bold 44px sans-serif'; c.fillText(`المرحلة ${level+1} تبدأ بعد`, 256, 70);
   c.font = 'bold 130px sans-serif'; c.fillText(secs, 256, 210); boardTex.needsUpdate = true;
 }
+function textBoard(w, h, lines){
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = Math.round(512*h/w);
+  const c = cv.getContext('2d');
+  c.fillStyle = '#111'; c.fillRect(0,0,cv.width,cv.height);
+  c.strokeStyle = '#fd0'; c.lineWidth = 8; c.strokeRect(4,4,cv.width-8,cv.height-8);
+  c.textAlign = 'center'; c.direction = 'rtl';
+  lines.forEach(([text,color], i) => {
+    c.fillStyle = color; c.font = `bold ${i ? 32 : 46}px sans-serif`;
+    c.fillText(text, 256, 70 + i*55, 480);
+  });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(cv), fog:false}));
+  world.add(m); return m;
+}
+const BULBS = [0xff3333, 0x33dd55, 0x3388ff, 0xffaa22, 0xee44ee].map(color => new THREE.MeshBasicMaterial({color}));
 function buildLobby(){
   inLobby = true; timer = LOBBY_SECONDS; shownSecs = -1;
   world.clear(); boxes.length = 0; monsters = [];
-  scene.background = new THREE.Color(0x3a3418); scene.fog = new THREE.Fog(0x3a3418, 10, 40); light.intensity = 2.2;
-  const n = 5, mid = (n-1)*C/2, size = n*C;
-  const floor = new THREE.MeshLambertMaterial({color:0x8a7a3a}), wall = new THREE.MeshLambertMaterial({color:0xc9b458});
-  block(mid,-1,mid,size,2,size,floor); solid(mid,-1,mid,size,2,size);
-  block(mid,H+1,mid,size,2,size,wall); solid(mid,H+1,mid,size,2,size);
-  for (let x=0;x<n;x++) for (let z=0;z<n;z++) if (x===0 || z===0 || x===n-1 || z===n-1) { block(x*C,H/2,z*C,C,H,C,wall); solid(x*C,H/2,z*C,C,H,C); }
-  block(3,0.3,3,1.5,0.6,1.5,floor); solid(3,0.3,3,1.5,0.6,1.5);        // صناديق تتمرن عليها
-  block(9,0.6,3,1.5,1.2,1.5,floor); solid(9,0.6,3,1.5,1.2,1.5);
-  startPos = new V(mid,0,mid+2);
-  board.position.set(mid,1.7,C/2+0.02); world.add(board); drawBoard();
+  scene.background = new THREE.Color(0x14233f); scene.fog = new THREE.Fog(0x14233f, 18, 55); light.intensity = 2.2;
+  const size = 30, mid = 15;
+  const lambert = color => new THREE.MeshLambertMaterial({color});
+  const grass = lambert(0x2f6b33), rock = lambert(0x4d4f55), bark = lambert(0x5b3a22), wood = lambert(0x9a6b3c), leaf = lambert(0x1f5b2c);
+  const wire = new THREE.MeshBasicMaterial({color:0x222222});
+  const prop = (x,y,z,w,h,d,mat) => { block(x,y,z,w,h,d,mat); solid(x,y,z,w,h,d); };
+  prop(mid,-1,mid,size,2,size,grass);
+  for (const e of [0,size]) { prop(e,6,mid,2,12,size+2,rock); prop(mid,6,e,size+2,12,2,rock); }
+  block(mid,0.01,mid,9,0.02,9,wood);
+  // جذع الشجرة الكبير، وفيه مدخل على اليمين
+  for (let k=0;k<24;k++) {
+    const a = k*Math.PI/12;
+    if (k <= 1 || k >= 23) continue;
+    prop(mid+6*Math.cos(a), 1.75, mid+6*Math.sin(a), 1.7, 3.5, 1.7, bark);
+  }
+  // أشجار تتسلقها
+  [[4,4],[26,5],[5,25],[25,25],[26,15],[4,15],[15,26],[15,4]].forEach(([x,z],t) => {
+    prop(x,3,z,1,6,1,bark);
+    prop(x+(x<mid?1:-1),1+t%3*0.4,z,1.2,0.25,1.2,wood);
+    prop(x,3.2,z+(z<mid?1:-1),1.2,0.25,1.2,wood);
+    [0,1,2].forEach(k => {
+      const c = new THREE.Mesh(new THREE.ConeGeometry(2.2-k*0.5,1.8,8), leaf); c.position.set(x,5.2+k*0.9,z); world.add(c);
+    });
+  });
+  for (const z of [mid-2.5, mid+2.5]) {                                    // حبال الأنوار
+    block(mid,3.12,z,9,0.015,0.015,wire);
+    for (let x=mid-4.3, k=0; x<mid+4.4; x+=0.6, k++) ball(world, 0.06, BULBS[k%5], x, 3.03, z, 1,1.5,1);
+  }
+  const moon = ball(world, 1.5, new THREE.MeshBasicMaterial({color:0xfff6d8, fog:false}), 6, 18, -8);
+  startPos = new V(mid,0,mid+1);
+  board.position.set(mid,1.8,mid-4.85); world.add(board); drawBoard();
+  const help = textBoard(3, 2, [['كيف تلعب','#fd0'],['ادفع الأرض بيدينك','#fff'],['دوّر الباب الأخضر','#3f6'],['الوحش يسمع صوتك!','#f55'],['الزناد والقبضة تحرك أصابعك','#fff']]);
+  help.position.set(mid-4.85, 1.7, mid); help.rotation.y = Math.PI/2;
+  const list = textBoard(3, 2.3, [['المراحل','#fd0'], ...LEVELS.map((L,i) => [`${i+1}. ${L.name}${i<level?' ✔':i===level?' ◀':''}`, i<level?'#3f6':i===level?'#fd0':'#999'])]);
+  list.position.set(mid, 1.7, mid+4.85); list.rotation.y = Math.PI;
 }
 buildLobby();
 
 const HAND_R = 0.09, ARM = 1.35, MAX_SPEED = 6;
 const fur = new THREE.MeshLambertMaterial({color:0x5a3a22});
+const pad = new THREE.MeshLambertMaterial({color:0xd9a878});
+function ball(parent, r, mat, x,y,z, sx=1,sy=1,sz=1){
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r,14,10), mat); m.position.set(x,y,z); m.scale.set(sx,sy,sz); parent.add(m); return m;
+}
+function capsule(parent, r, len, mat, z){
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r,len,4,10), mat); m.rotation.x = Math.PI/2; m.position.z = z; parent.add(m); return m;
+}
+function finger(parent, x, z){
+  const base = new THREE.Group(); base.position.set(x,0,z); parent.add(base);
+  capsule(base, 0.024, 0.04, fur, -0.03);
+  const tip = new THREE.Group(); tip.position.z = -0.06; base.add(tip);
+  capsule(tip, 0.022, 0.03, fur, -0.025);
+  ball(tip, 0.02, pad, 0,-0.008,-0.05);
+  return {base, tip, curl:0};
+}
+function makeHand(){
+  const g = new THREE.Group();
+  ball(g, 0.07, fur, 0,0,0.01, 1,0.55,1.05);        // الكف
+  ball(g, 0.05, pad, 0,-0.022,0.01, 1,0.45,1.05);
+  capsule(g, 0.038, 0.12, fur, 0.14);               // الساعد
+  const thumbBase = new THREE.Group(); g.add(thumbBase);
+  const fingers = [finger(g,-0.033,-0.05), finger(g,0.033,-0.05), finger(thumbBase,0,0)];
+  g.userData = {fingers, thumbBase};
+  return g;
+}
+function setSide(mesh, handedness){
+  const side = handedness === 'left' ? 1 : -1, t = mesh.userData.thumbBase;
+  t.position.set(0.058*side, -0.008, 0.01); t.rotation.y = -0.85*side;
+}
+// سبابة = الزناد، الوسطى = زر القبضة، الإبهام = أزرار A/B أو X/Y
+function poseHand(h){
+  const b = h.src?.gamepad?.buttons ?? [], right = h.src?.handedness === 'right';
+  const index = b[0]?.value ?? 0, middle = b[1]?.value ?? 0, thumb = (b[4]?.pressed || b[5]?.pressed) ? 1 : 0;
+  const values = right ? [index, middle, thumb] : [middle, index, thumb];
+  h.mesh.userData.fingers.forEach((f,i) => {
+    f.curl += (values[i] - f.curl)*0.4;
+    f.base.rotation.x = -f.curl*1.3; f.tip.rotation.x = -f.curl*1.4;
+  });
+  h.c.getWorldQuaternion(h.mesh.quaternion);
+}
 const hands = [0,1].map(i => {
-  const c = renderer.xr.getController(i), mesh = new THREE.Mesh(new THREE.SphereGeometry(HAND_R,16,12), fur);
+  const c = renderer.xr.getController(i), mesh = makeHand();
   const h = {c, mesh, anchor:null, n:new V(), src:null};
-  c.addEventListener('connected', e => h.src = e.data);
+  c.addEventListener('connected', e => { h.src = e.data; setSide(mesh, e.data.handedness); });
   c.addEventListener('disconnected', () => {h.src = null; h.anchor = null;});
   rig.add(c); scene.add(mesh); return h;
 });
@@ -216,6 +328,7 @@ function update(dt){
     }
     if (h.anchor) { move.add(h.anchor).sub(want); count++; }
     h.mesh.position.copy(h.anchor ?? want);
+    poseHand(h);
   }
 
   if (count) {
@@ -242,7 +355,7 @@ function update(dt){
   }
 
   head = headPos();
-  if (head.y < -3 || head.y > H+1) needSpawn = true;
+  if (head.y < -3 || head.y > (inLobby ? 20 : H+1)) needSpawn = true;
 
   if (inLobby) {
     timer -= dt; drawBoard();
@@ -265,6 +378,8 @@ function update(dt){
   const pc = cellOf(head);
   if (grid[pc[0]]?.[pc[1]] !== 0) return;
   const {d} = distances(pc);
+  heard -= dt;
+  if (volume() > HEAR_AT) { if (heard <= 0) say('سمعك!! 👂', '#f33', 1.5); heard = 3; }
   for (const m of monsters) {
     const p = m.mesh.position;
     if (!m.target) {
@@ -274,7 +389,7 @@ function update(dt){
     }
     const same = m.cell[0] === pc[0] && m.cell[1] === pc[1];
     const goal = same ? new V(head.x,0,head.z) : center(m.target);
-    const step = goal.sub(p), len = step.length(), move = LEVELS[level].speed*dt;
+    const step = goal.sub(p), len = step.length(), move = LEVELS[level].speed*1.4*(heard > 0 ? 1.6 : 1)*dt;
     if (len > 0.001) { m.mesh.rotation.y = Math.atan2(step.x, step.z); p.addScaledVector(step, Math.min(1, move/len)); }
     if (len <= move || same) { m.cell = same ? cellOf(p) : m.target; m.target = null; }
     if (Math.hypot(head.x-p.x, head.z-p.z) < 0.6) {
@@ -290,7 +405,7 @@ function spawn(){
   const head = headPos();
   rig.position.set(startPos.x - head.x, 0, startPos.z - head.z);
   vel.set(0,0,0); wasAnchored = false; hands.forEach(h => h.anchor = null);
-  grace = 6; needSpawn = false;
+  grace = 6; heard = 0; needSpawn = false; audio?.resume();
   if (!sign.visible) say(inLobby ? 'اللوبي — استعد!' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
 }
 
@@ -301,6 +416,9 @@ renderer.setAnimationLoop(() => {
     renderer.xr.updateCamera(camera);
     if (needSpawn) spawn(); else update(dt);
     if ((signTime -= dt) <= 0) sign.visible = false;
+    for (const m of monsters) for (const d of m.mesh.userData.drops) {
+      d.position.y -= dt*1.2; if (d.position.y < 0.03) d.position.y = d.userData.top;
+    }
   }
   renderer.render(scene, camera);
 });
