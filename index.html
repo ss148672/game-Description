@@ -603,9 +603,14 @@ function showMode(){
   for (const b of modeButtons) { b.knob.material.color.set(b.mode === mode ? 0x22ff66 : 0xff2222); }
 }
 // ───── الغرف (لعب مع الأصحاب): اللي عندهم نفس الكود يشوفون بعض في اللوبي ─────
-// OWNER يطلع بس للي يكتب الكود السري في الكمبيوتر (ينحفظ في جهازه)
-const OWNER_HASH = '0abc3e18bed865908bf431f664bbce9a3d2e486a44c2f7a42ded6bb1d1bd23af';
+// OWNER فوق اللاعب نفسه
 let isOwner = false; try { isOwner = localStorage.getItem('forkesOwner') === '1'; } catch {}
+async function tryOwner(code){
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
+  if ([...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2,'0')).join('') !== '0abc3e18bed865908bf431f664bbce9a3d2e486a44c2f7a42ded6bb1d1bd23af') return;
+  isOwner = true; try { localStorage.setItem('forkesOwner','1'); } catch {}
+  ownerTags.forEach(t => t.visible = true);
+}
 const ownerTags = [];
 function ownerSprite(flip){
   const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
@@ -614,12 +619,8 @@ function ownerSprite(flip){
   c.strokeText('👑 OWNER', 256, 96); c.fillStyle = '#ffcc00'; c.fillText('👑 OWNER', 256, 96);
   return new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv), fog:false}));
 }
-async function tryOwner(code){
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
-  if ([...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2,'0')).join('') !== OWNER_HASH) return false;
-  isOwner = true; try { localStorage.setItem('forkesOwner','1'); } catch {}
-  ownerTags.forEach(t => t.visible = true); return true;
-}
+const me = window.location?.search.slice(1);
+if (me) tryOwner(me).catch(() => {});
 let peer = null, links = [], hosting = false, room = '', netStatus = 'اكتب كود واضغط ENTER', sendIn = 0, attempt = 0;
 const others = new Map();
 function makeAvatar(){
@@ -649,7 +650,7 @@ function receive(id, msg){
     from.add(new V(i ? 0.2 : -0.2, 0, 0).applyQuaternion(a.head.quaternion));
     stretch(a.arms[i], from, h.position);
   });
-  a.lobby = !!msg.lobby; a.tag.visible = msg.o === true; a.seen = performance.now();
+  a.lobby = !!msg.lobby; a.tag.visible = msg.o === true;  a.seen = performance.now();
 }
 function drop(id){ const a = others.get(id); if (a) scene.remove(a.g); others.delete(id); }
 function leaveRoom(){
@@ -736,14 +737,7 @@ function makeComputer(){
 }
 function press(label){
   if (label === '⌫') typed = typed.slice(0,-1);
-  else if (label === 'ENTER') {
-    const code = typed;
-    tryOwner(code).then(ok => {
-      if (ok) { typed = ''; netStatus = 'صرت الـ OWNER 👑'; }
-      else if (code.length >= 3) joinRoom(code); else netStatus = 'الكود لازم 3 حروف أو أكثر';
-      drawScreen();
-    });
-  }
+  else if (label === 'ENTER') { if (typed.length >= 3) joinRoom(typed); else netStatus = 'الكود لازم 3 حروف أو أكثر'; }
   else if (label === 'EXIT') { leaveRoom(); typed = ''; netStatus = 'طلعت من الغرفة'; }
   else if (typed.length < 6) typed += label;
   boing(700); drawScreen();
@@ -977,31 +971,28 @@ function capsule(parent, r, len, mat, z){
 const claws = [];
 function finger(parent, x, z){
   const base = new THREE.Group(); base.position.set(x,0,z); parent.add(base);
-  capsule(base, 0.024, 0.04, fur, -0.03);
-  const tip = new THREE.Group(); tip.position.z = -0.06; base.add(tip);
-  capsule(tip, 0.022, 0.03, fur, -0.025);
-  ball(tip, 0.02, pad, 0,-0.008,-0.05);
-  ball(tip, 0.012, nail, 0,0.012,-0.058, 0.9,0.5,1.4);
-  const claw = new THREE.Mesh(new THREE.ConeGeometry(0.014,0.09,5), new THREE.MeshLambertMaterial({color:0xe8e0c8}));
-  claw.rotation.x = -Math.PI/2; claw.position.z = -0.095; claw.visible = false; tip.add(claw); claws.push(claw);
+  ball(base, 0.031, fur, 0,0,0);
+  capsule(base, 0.029, 0.045, fur, -0.032);
+  const tip = new THREE.Group(); tip.position.z = -0.064; base.add(tip);
+  ball(tip, 0.029, fur, 0,0,0);
+  capsule(tip, 0.027, 0.032, fur, -0.027);
+  ball(tip, 0.022, pad, 0,-0.012,-0.036, 1,0.7,1.25);
   return {base, tip, curl:0};
 }
 function makeHand(){
   const g = new THREE.Group();
-  ball(g, 0.07, fur, 0,0,0.01, 1,0.55,1.05);        // الكف
-  ball(g, 0.05, pad, 0,-0.022,0.01, 1,0.45,1.05);
-  capsule(g, 0.042, 0.1, fur, 0.13);                // الساعد
-  for (const x of [-0.033,0.033]) ball(g, 0.027, fur, x,0.012,-0.048);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.046,0.012,6,18), new THREE.MeshLambertMaterial({color:0xffd21a})); band.position.z = 0.085; g.add(band);
-  const cuff = new THREE.Group(); cuff.position.z = 0.09; g.add(cuff); tufts(cuff, 45, 0.045,0.045,0.05);
+  ball(g, 0.082, fur, 0,0,0.005, 1,0.62,1.05);          // الكف
+  ball(g, 0.056, pad, 0,-0.032,0.0, 1.05,0.45,1.1);     // باطن الكف
+  ball(g, 0.056, fur, 0,0,0.065, 1,0.85,1.1);           // الرسغ
+  capsule(g, 0.048, 0.07, fur, 0.115);                  // بداية الساعد
   const thumbBase = new THREE.Group(); g.add(thumbBase);
-  const fingers = [finger(g,-0.033,-0.05), finger(g,0.033,-0.05), finger(thumbBase,0,0)];
+  const fingers = [finger(g,-0.038,-0.062), finger(g,0.038,-0.062), finger(thumbBase,0,0)];
   g.userData = {fingers, thumbBase};
   return g;
 }
 function setSide(mesh, handedness){
   const side = handedness === 'left' ? 1 : -1, t = mesh.userData.thumbBase;
-  t.position.set(0.058*side, -0.008, 0.01); t.rotation.y = -0.85*side;
+  t.position.set(0.064*side, -0.012, 0.02); t.rotation.y = -0.7*side;
 }
 // سبابة = الزناد، الوسطى = زر القبضة، الإبهام = أزرار A/B أو X/Y
 function poseHand(h){
@@ -1013,6 +1004,7 @@ function poseHand(h){
     f.base.rotation.x = -f.curl*1.3; f.tip.rotation.x = -f.curl*1.4;
   });
   h.c.getWorldQuaternion(h.mesh.quaternion);
+  h.mesh.rotateZ(right ? -1.2 : 1.2);
 }
 const hands = [0,1].map(i => {
   const c = renderer.xr.getController(i), mesh = makeHand();
