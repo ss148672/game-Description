@@ -162,17 +162,22 @@ function makeWolf(kind){
 }
 
 // الميميك: متنكر على شكل قرد مثلك لين تقرب منه
-function makeMimic(){
-  const m = makeWolf(4), fake = new THREE.Group(), orange = flat(0xe8701a);
-  ball(fake, 0.3, fur, 0,0.72,0, 1,1.2,0.85); ball(fake, 0.18, pad, 0,0.68,0.19, 1,1.25,0.5);
-  ball(fake, 0.25, fur, 0,1.25,0); ball(fake, 0.14, pad, 0,1.17,0.19, 1.15,0.8,0.7);
+function makeMonkey(){
+  const fake = new THREE.Group(), orange = flat(0xe8701a);
+  const mfur = fur.clone(), mpad = pad.clone(); mfur.color.set(0xffffff); mpad.color.set(0xffffff);
+  ball(fake, 0.3, mfur, 0,0.72,0, 1,1.2,0.85); ball(fake, 0.18, mpad, 0,0.68,0.19, 1,1.25,0.5);
+  ball(fake, 0.25, mfur, 0,1.25,0); ball(fake, 0.14, mpad, 0,1.17,0.19, 1.15,0.8,0.7);
   const dot = new THREE.MeshBasicMaterial({color:0x050505});
   for (const s of [-1,1]) {
-    ball(fake, 0.09, fur, s*0.27,1.28,0); ball(fake, 0.04, dot, s*0.08,1.3,0.23);
-    bar(fake, fur, [s*0.24,0.95,0], [s*0.45,0.15,0.15], 0.09, 0.07); ball(fake, 0.1, fur, s*0.45,0.13,0.16);
-    bar(fake, fur, [s*0.14,0.45,0], [s*0.18,0.02,0.05], 0.11, 0.08);
+    ball(fake, 0.09, mfur, s*0.27,1.28,0); ball(fake, 0.04, dot, s*0.08,1.3,0.23);
+    bar(fake, mfur, [s*0.24,0.95,0], [s*0.45,0.15,0.15], 0.09, 0.07); ball(fake, 0.1, mfur, s*0.45,0.13,0.16);
+    bar(fake, mfur, [s*0.14,0.45,0], [s*0.18,0.02,0.05], 0.11, 0.08);
   }
   ball(fake, 0.25, orange, 0,1.4,0, 1.05,0.65,1.05); ball(fake, 0.05, new THREE.MeshBasicMaterial({color:0xfff3a0}), 0,1.48,0.23);
+  return fake;
+}
+function makeMimic(){
+  const m = makeWolf(4), fake = makeMonkey();
   m.add(fake);
   const real = m.children.filter(c => c !== fake);
   real.forEach(c => c.visible = false);
@@ -387,6 +392,75 @@ function animateDeath(dt, head){
   }
 }
 
+let mode = 'escape', prey = [], huntTime = 0;
+const HUNT_SECONDS = 120;
+function setSkin(wolf){
+  fur.color.set(wolf ? 0x1c1c1c : 0xffffff); pad.color.set(wolf ? 0x772222 : 0xffffff);
+  claws.forEach(c => c.visible = wolf);
+}
+function spawnPrey(){
+  const {d,q} = distances([1,1]);
+  const spots = q.filter(([x,z]) => d[x][z] >= 4);
+  prey = Array.from({length:5}, () => {
+    const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? q.at(-1);
+    const mesh = makeMonkey(); mesh.position.copy(center(cell)); world.add(mesh);
+    return {mesh, cell, target:null};
+  });
+  huntTime = HUNT_SECONDS;
+}
+const lava = new THREE.MeshLambertMaterial({color:0xff4a00, emissive:0x551100});
+function tag(m){
+  m.tagged = true; m.mesh.traverse(o => { if (o.isMesh) o.material = lava; });
+  const o = sfx.createOscillator(), g = sfx.createGain(), now = sfx.currentTime; o.type = 'square';
+  o.frequency.setValueAtTime(300, now); o.frequency.exponentialRampToValueAtTime(900, now+0.2);
+  g.gain.setValueAtTime(0.12, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.3);
+  o.connect(g).connect(sfx.destination); o.start(now); o.stop(now+0.3);
+  say('انصاد! 🔥', '#f80', 1);
+}
+
+function huntStep(dt, head){
+  if (grace > 0) { grace -= dt; return; }
+  huntTime -= dt;
+  const pc = cellOf(head);
+  const d = grid[pc[0]]?.[pc[1]] === 0 ? distances(pc).d : null;
+  for (const m of prey) {
+    const p = m.mesh.position;
+    if (m.tagged) {            // المصاب يطارد أقرب قرد سليم
+      const others = prey.filter(o => !o.tagged);
+      const near = others.sort((a,b) => a.mesh.position.distanceTo(p) - b.mesh.position.distanceTo(p))[0];
+      if (near && near.mesh.position.distanceTo(p) < 0.8) tag(near);
+      if (near && !m.target) {
+        const to = distances(near.cell).d;
+        m.target = DIRS.map(([a,b]) => [m.cell[0]+a, m.cell[1]+b]).filter(([a,b]) => grid[a]?.[b] === 0).sort((u,v) => to[u[0]][u[1]] - to[v[0]][v[1]])[0];
+      }
+    } else if (!m.target && d) {
+      // القرد يهرب لأبعد خلية جنبه
+      const options = DIRS.map(([a,b]) => [m.cell[0]+a, m.cell[1]+b]).filter(([a,b]) => grid[a]?.[b] === 0);
+      options.sort((u,v) => d[v[0]][v[1]] - d[u[0]][u[1]]);
+      m.target = d[m.cell[0]][m.cell[1]] > 7 ? options[Math.random()*options.length|0] : options[0];
+    }
+    if (m.target) {
+      const step = center(m.target).sub(p).setY(0), len = step.length(), move = 2.4*dt;
+      if (len > 0.001) { m.mesh.rotation.y = Math.atan2(step.x, step.z); p.addScaledVector(step, Math.min(1, move/len)); }
+      if (len <= move) { m.cell = m.target; m.target = null; }
+    }
+    p.y = Math.abs(Math.sin(performance.now()/90 + p.x))*0.15;
+    if (m.tagged) continue;
+    const chest = new V(p.x, 0.8, p.z);
+    if (Math.hypot(head.x-p.x, head.z-p.z) < 0.7 || hands.some(h => h.src && h.mesh.position.distanceTo(chest) < 0.55)) {
+      tag(m); hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 250));
+    }
+  }
+  const free = prey.filter(m => !m.tagged);
+  if (!free.length || huntTime <= 0) {
+    const won = !free.length;
+    buildLobby(); needSpawn = true; say(won ? 'صدت الكل! 🔥' : 'خلص الوقت! القرود هربت', won ? '#3f6' : '#f55', 5);
+    return;
+  }
+  const secs = Math.ceil(huntTime);
+  if (secs % 15 === 0 && secs < HUNT_SECONDS && signTime <= 0) say(`باقي ${free.length} قرود — ${secs} ثانية`, '#fd0', 2);
+}
+
 function build(){
   const L = LEVELS[level], n = L.n;
   world.clear(); boxes.length = 0;
@@ -405,14 +479,15 @@ function build(){
   const {d,q} = distances([1,1]);
   startPos = center([1,1]);
   const far = q.at(-1); exitPos = center(far);
-  ride = 0; makeLift(far);
+  ride = 0; lift = null; if (mode === 'escape') makeLift(far);
   const max = d[far[0]][far[1]];
   const spots = q.filter(([x,z]) => d[x][z] >= max*0.5);
-  monsters = Array.from({length:L.monsters}, () => {
+  monsters = Array.from({length: mode === 'hunt' ? 0 : L.monsters}, () => {
     const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? far;
     const mesh = makeMonster(level); mesh.position.copy(center(cell));
     return {mesh, cell, target:null, unseen:9};
   });
+  if (mode === 'hunt') spawnPrey();
 }
 
 // لوحة الرسائل قدام عينك
@@ -440,7 +515,7 @@ function drawBoard(){
   const c = boardCanvas.getContext('2d');
   c.fillStyle = '#111'; c.fillRect(0,0,512,256);
   c.textAlign = 'center'; c.direction = 'rtl'; c.fillStyle = '#fd0';
-  c.font = 'bold 44px sans-serif'; c.fillText(`المرحلة ${level+1} تبدأ بعد`, 256, 70);
+  c.font = 'bold 44px sans-serif'; c.fillText(mode === 'hunt' ? 'كن الوحش يبدأ بعد' : `المرحلة ${level+1} تبدأ بعد`, 256, 70);
   c.font = 'bold 130px sans-serif'; c.fillText(secs, 256, 210); boardTex.needsUpdate = true;
 }
 function textBoard(w, h, lines){
@@ -457,7 +532,12 @@ function textBoard(w, h, lines){
   world.add(m); return m;
 }
 const BULBS = [0xff3333, 0x33dd55, 0x3388ff, 0xffaa22, 0xee44ee].map(color => new THREE.MeshBasicMaterial({color}));
+let modeButtons = [];
+function showMode(){
+  for (const b of modeButtons) { b.knob.material.color.set(b.mode === mode ? 0x22ff66 : 0xff2222); }
+}
 function buildLobby(){
+  prey = [];
   inLobby = true; timer = LOBBY_SECONDS; shownSecs = -1;
   world.clear(); boxes.length = 0; monsters = [];
   scene.background = new THREE.Color(0x14233f); scene.fog = new THREE.Fog(0x14233f, 18, 55); light.intensity = 2.2;
@@ -489,6 +569,24 @@ function buildLobby(){
     for (let x=mid-4.3, k=0; x<mid+4.4; x+=0.6, k++) ball(world, 0.06, BULBS[k%5], x, 3.03, z, 1,1.5,1);
   }
   const moon = ball(world, 1.5, new THREE.MeshBasicMaterial({color:0xfff6d8, fog:false}), 6, 18, -8);
+  // زرين لاختيار الطور
+  modeButtons = [['escape','الباكرومز',-1.1], ['hunt','Be The Monster',1.1]].map(([m, label, dx]) => {
+    const pos = new V(mid+dx, 1.05, mid-2.6);
+    block(pos.x, 0.5, pos.z, 0.35, 1, 0.35, bark);
+    const knob = block(pos.x, pos.y, pos.z, 0.26, 0.14, 0.26, new THREE.MeshBasicMaterial({color:0xff2222}));
+    const tag = textBoard(1.1, 0.35, [[label,'#fd0']]); tag.position.set(pos.x, 1.45, pos.z-0.15);
+    return {mode:m, pos, knob};
+  });
+  showMode();
+  // سقف الجذع بفتحة في النص، وجذور وفطر مضيء
+  const roof = new THREE.Mesh(new THREE.RingGeometry(2.6, 7, 24), new THREE.MeshLambertMaterial({color:0x4a2f1c, side:THREE.DoubleSide}));
+  roof.rotation.x = Math.PI/2; roof.position.set(mid, 3.6, mid); world.add(roof);
+  const capMat = new THREE.MeshBasicMaterial({color:0x44e0c0});
+  for (let k=2;k<23;k++) {
+    const a = k*Math.PI/12;
+    bar(world, bark, [mid+6.5*Math.cos(a), 1.2, mid+6.5*Math.sin(a)], [mid+8.3*Math.cos(a), 0, mid+8.3*Math.sin(a)], 0.35, 0.1);
+    if (k % 3 === 0) { const x = mid+5*Math.cos(a), z = mid+5*Math.sin(a); block(x,0.12,z,0.06,0.24,0.06,wood); ball(world, 0.14, capMat, x,0.27,z, 1,0.5,1); }
+  }
   startPos = new V(mid,0,mid+1);
   board.position.set(mid,1.8,mid-4.85); world.add(board); drawBoard();
   const help = textBoard(3, 2, [['FORKES','#fd0'],['ادفع الأرض بيدينك','#fff'],['دوّر المصعد واضغط الزر','#3f6'],['الوحش يسمع صوتك!','#f55'],['الزناد والقبضة تحرك أصابعك','#fff']]);
@@ -531,6 +629,7 @@ function ball(parent, r, mat, x,y,z, sx=1,sy=1,sz=1){
 function capsule(parent, r, len, mat, z){
   const m = new THREE.Mesh(new THREE.CapsuleGeometry(r,len,4,10), mat); m.rotation.x = Math.PI/2; m.position.z = z; parent.add(m); return m;
 }
+const claws = [];
 function finger(parent, x, z){
   const base = new THREE.Group(); base.position.set(x,0,z); parent.add(base);
   capsule(base, 0.024, 0.04, fur, -0.03);
@@ -538,6 +637,8 @@ function finger(parent, x, z){
   capsule(tip, 0.022, 0.03, fur, -0.025);
   ball(tip, 0.02, pad, 0,-0.008,-0.05);
   ball(tip, 0.012, nail, 0,0.012,-0.058, 0.9,0.5,1.4);
+  const claw = new THREE.Mesh(new THREE.ConeGeometry(0.014,0.09,5), new THREE.MeshLambertMaterial({color:0xe8e0c8}));
+  claw.rotation.x = -Math.PI/2; claw.position.z = -0.095; claw.visible = false; tip.add(claw); claws.push(claw);
   return {base, tip, curl:0};
 }
 function makeHand(){
@@ -698,9 +799,18 @@ function update(dt){
 
   if (inLobby) {
     timer -= dt; drawBoard();
+    for (const b of modeButtons) {
+      if (timer > 3 && hands.some(h => h.src && h.mesh.position.distanceTo(b.pos) < 0.25)) {
+        mode = b.mode; if (mode === 'hunt') level = 0; timer = 3; shownSecs = -1; setSkin(mode === 'hunt'); showMode();
+        hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.7, 120));
+        say(mode === 'hunt' ? 'دخول: Be The Monster 🐺' : 'دخول: الباكرومز 🚪', '#3f6', 3);
+      }
+    }
     if (timer <= 0) { inLobby = false; sign.visible = false; build(); needSpawn = true; }
     return;
   }
+
+  if (mode === 'hunt') { huntStep(dt, head); return; }
 
   // المصعد: ادخل واضغط الزر
   if (ride > 0) {
@@ -752,7 +862,7 @@ function spawn(){
   rig.position.set(startPos.x - head.x, 0, startPos.z - head.z);
   vel.set(0,0,0); wasAnchored = false; hands.forEach(h => h.anchor = null);
   grace = 6; heard = 0; needSpawn = false; sfx.resume();
-  if (!sign.visible) say(inLobby ? 'FORKES — استعد!' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
+  if (!sign.visible) say(inLobby ? 'FORKES — استعد!' : mode === 'hunt' ? 'أنت الوحش! صيد 5 قرود' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
 }
 
 renderer.xr.addEventListener('sessionstart', () => { sfx.resume(); needSpawn = true; });
