@@ -164,7 +164,7 @@ function makeWolf(kind){
 // الميميك: متنكر على شكل قرد مثلك لين تقرب منه
 function makeMonkey(){
   const fake = new THREE.Group(), orange = flat(0xe8701a);
-  const mfur = fur.clone(), mpad = pad.clone(); mfur.color.set(0xffffff); mpad.color.set(0xffffff);
+  const mfur = flat(0x7a4f2f), mpad = flat(0xd9a878);
   ball(fake, 0.3, mfur, 0,0.72,0, 1,1.2,0.85); ball(fake, 0.18, mpad, 0,0.68,0.19, 1,1.25,0.5);
   ball(fake, 0.25, mfur, 0,1.25,0); ball(fake, 0.14, mpad, 0,1.17,0.19, 1.15,0.8,0.7);
   const dot = new THREE.MeshBasicMaterial({color:0x050505});
@@ -394,13 +394,13 @@ function animateDeath(dt, head){
 
 let mode = 'escape', prey = [], huntTime = 0;
 const HUNT_SECONDS = 120;
+const skins = [fur.map, pad.map];
 function setSkin(wolf){
-  fur.color.set(wolf ? 0x1c1c1c : 0xffffff); pad.color.set(wolf ? 0x772222 : 0xffffff);
-  claws.forEach(c => c.visible = wolf);
+  [fur,pad].forEach((m,i) => { m.map = wolf ? null : skins[i]; m.color.set(wolf ? [0x2c0f5c,0x3d1a75][i] : 0xffffff); m.needsUpdate = true; });
 }
 function spawnPrey(){
   const {d,q} = distances([1,1]);
-  const spots = q.filter(([x,z]) => d[x][z] >= 4);
+  const spots = q.filter(([x,z]) => d[x][z] >= 9);
   prey = Array.from({length:5}, () => {
     const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? q.at(-1);
     const mesh = makeMonkey(); mesh.position.copy(center(cell)); world.add(mesh);
@@ -408,32 +408,83 @@ function spawnPrey(){
   });
   huntTime = HUNT_SECONDS;
 }
-const lava = new THREE.MeshLambertMaterial({color:0xff4a00, emissive:0x551100});
-function tag(m){
-  m.tagged = true; m.mesh.traverse(o => { if (o.isMesh) o.material = lava; });
-  const o = sfx.createOscillator(), g = sfx.createGain(), now = sfx.currentTime; o.type = 'square';
-  o.frequency.setValueAtTime(300, now); o.frequency.exponentialRampToValueAtTime(900, now+0.2);
-  g.gain.setValueAtTime(0.12, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.3);
-  o.connect(g).connect(sfx.destination); o.start(now); o.stop(now+0.3);
-  say('انصاد! 🔥', '#f80', 1);
+function boing(f){
+  const o = sfx.createOscillator(), g = sfx.createGain(), now = sfx.currentTime; o.type = 'triangle';
+  o.frequency.setValueAtTime(f, now); o.frequency.exponentialRampToValueAtTime(f*0.4, now+0.4);
+  g.gain.setValueAtTime(0.2, now); g.gain.exponentialRampToValueAtTime(0.001, now+0.45);
+  o.connect(g).connect(sfx.destination); o.start(now); o.stop(now+0.45);
 }
+function tag(m){
+  m.tagged = true; m.down = 0; scream(0.12); say('انمسك! 🐺', '#f80', 1);
+}
+
+const HALL_H = 7;
+let clock2 = null, sonar = 0, pings = [];
+function buildHall(){
+  const n = 15, size = n*C, mid = (n-1)*C/2;
+  world.clear(); boxes.length = 0; monsters = []; lift = null; ride = 0; pings = []; sonar = 45;
+  scene.background = new THREE.Color(0x6a5c18); scene.fog = new THREE.Fog(0x8a7a24, 25, 70); light.intensity = 2.5;
+  const mat = c => new THREE.MeshLambertMaterial({color:c}), glow = c => new THREE.MeshBasicMaterial({color:c});
+  const wall = mat(0xd8c533), floor = mat(0xcdb945), ceil = mat(0xe4d77a), wood = mat(0x8a4f22), sofa = mat(0x1f6b5c), wire = glow(0x111111), lamp = glow(0xfffbe0);
+  const prop = (x,y,z,w,h,d,m) => { block(x,y,z,w,h,d,m); solid(x,y,z,w,h,d); };
+  // أعمدة تقدر تلف حولها والقرود كمان
+  grid = Array.from({length:n}, (_,x) => Array.from({length:n}, (_,z) => (x===0||z===0||x===n-1||z===n-1||((x===4||x===10) && (z===5||z===9))) ? 1 : 0));
+  prop(mid,-1,mid,size,2,size,floor); prop(mid,HALL_H+1,mid,size,2,size,ceil);
+  for (let x=0;x<n;x++) for (let z=0;z<n;z++) if (grid[x][z]) prop(x*C,HALL_H/2,z*C,C,HALL_H,C,wall);
+  for (let x=7;x<size-6;x+=8) for (let z=7;z<size-6;z+=8) block(x,HALL_H-0.03,z,1.8,0.04,1.8,lamp);
+  for (let z=8;z<size-6;z+=8) {
+    block(mid,6.3,z,size-C,0.03,0.03,wire);
+    for (let x=2.5, k=0; x<size-3; x+=0.9, k++) ball(world, 0.09, BULBS[k%5], x, 6.18, z, 1,1.6,1);
+  }
+  // درج وبلكونة
+  for (let i=0;i<10;i++) prop(2.8, (i+1)*0.16, 22-i*1.6, 2.6, (i+1)*0.32, 1.6, wood);
+  prop(mid,3.05,2.8,size-C,0.3,2.6,wall);
+  block(mid,4.1,4.05,size-C,0.1,0.1,wood); for (let x=2;x<size-2;x+=0.8) block(x,3.65,4.05,0.08,0.9,0.08,wood);
+  // كراسي وكنبة وباب وطاولة ولمبة
+  for (let i=0;i<8;i++) { const x = 14+i*1.5, z = 9; block(x,0.5,z,0.6,0.08,0.6,wood); block(x,1,z-0.28,0.6,0.9,0.08,wood);
+    for (const dx of [-0.25,0.25]) for (const dz of [-0.25,0.25]) block(x+dx,0.25,z+dz,0.07,0.5,0.07,wood); }
+  prop(8,0.35,26,3.4,0.7,1.4,sofa); prop(8,1,26.6,3.4,1.3,0.4,sofa); for (const dx of [-1.9,1.9]) prop(8+dx,0.6,26,0.4,1.2,1.4,sofa);
+  block(size-C-1.45,1.9,14,0.15,3.8,2.2,wood); ball(world,0.1,glow(0xffdd66),size-C-1.6,1.8,14.7);
+  prop(35,0.45,30,1.4,0.9,1.4,wood); block(35,1.15,30,0.12,0.5,0.12,wire); ball(world,0.35,lamp,35,1.55,30,1,0.7,1);
+  // لوحة الوقت
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 200;
+  const tex = new THREE.CanvasTexture(cv);
+  const board2 = new THREE.Mesh(new THREE.PlaneGeometry(4,1.56), new THREE.MeshBasicMaterial({map:tex, fog:false}));
+  board2.position.set(mid,2,4.4); world.add(board2);
+  clock2 = {cv, tex, shown:-1};
+  startPos = center([7,12]);
+  spawnPrey();
+}
+function drawClock(){
+  const secs = Math.max(0, Math.ceil(huntTime)); if (!clock2 || secs === clock2.shown) return; clock2.shown = secs;
+  const c = clock2.cv.getContext('2d'); c.fillStyle = '#2a2410'; c.fillRect(0,0,512,200); c.fillStyle = '#fff'; c.textAlign = 'center';
+  c.font = 'bold 100px monospace'; c.fillText(`${Math.floor(secs/60)}:${String(secs%60).padStart(2,'0')}`, 256, 105);
+  c.font = 'bold 42px sans-serif'; c.fillText('باقي على الصيد', 256, 170); clock2.tex.needsUpdate = true;
+}
+const pingMat = new THREE.MeshBasicMaterial({color:0xff2222, depthTest:false, fog:false});
+const pingGeo = new THREE.TorusGeometry(0.4,0.05,8,20);
 
 function huntStep(dt, head){
   if (grace > 0) { grace -= dt; return; }
-  huntTime -= dt;
+  huntTime -= dt; drawClock();
+  // سونار كل 45 ثانية يكشف القرود من ورا الجدران
+  sonar -= dt;
+  if (sonar <= 0) {
+    sonar = 45; boing(1200); say('سونار! 📡', '#f55', 2);
+    for (const m of prey) { const r = new THREE.Mesh(pingGeo, pingMat); r.renderOrder = 8; r.position.copy(m.mesh.position).y = 1.8; world.add(r); pings.push({r, m, life:3}); }
+  }
+  for (const q of pings) { q.life -= dt; q.r.position.set(q.m.mesh.position.x, 1.8, q.m.mesh.position.z); q.r.lookAt(head); if (q.life <= 0 || q.m.gone) world.remove(q.r); }
+  pings = pings.filter(q => q.life > 0 && !q.m.gone);
   const pc = cellOf(head);
   const d = grid[pc[0]]?.[pc[1]] === 0 ? distances(pc).d : null;
   for (const m of prey) {
     const p = m.mesh.position;
-    if (m.tagged) {            // المصاب يطارد أقرب قرد سليم
-      const others = prey.filter(o => !o.tagged);
-      const near = others.sort((a,b) => a.mesh.position.distanceTo(p) - b.mesh.position.distanceTo(p))[0];
-      if (near && near.mesh.position.distanceTo(p) < 0.8) tag(near);
-      if (near && !m.target) {
-        const to = distances(near.cell).d;
-        m.target = DIRS.map(([a,b]) => [m.cell[0]+a, m.cell[1]+b]).filter(([a,b]) => grid[a]?.[b] === 0).sort((u,v) => to[u[0]][u[1]] - to[v[0]][v[1]])[0];
-      }
-    } else if (!m.target && d) {
+    if (m.tagged) {            // انمسك: يطيح ثم يختفي
+      m.down += dt; m.mesh.rotation.x = -Math.min(1.5, m.down*6); p.y = 0.25;
+      if (m.down > 1.2) { world.remove(m.mesh); m.gone = true; }
+      continue;
+    }
+    if (!m.target && d) {
       // القرد يهرب لأبعد خلية جنبه
       const options = DIRS.map(([a,b]) => [m.cell[0]+a, m.cell[1]+b]).filter(([a,b]) => grid[a]?.[b] === 0);
       options.sort((u,v) => d[v[0]][v[1]] - d[u[0]][u[1]]);
@@ -445,14 +496,14 @@ function huntStep(dt, head){
       if (len <= move) { m.cell = m.target; m.target = null; }
     }
     p.y = Math.abs(Math.sin(performance.now()/90 + p.x))*0.15;
-    if (m.tagged) continue;
     const chest = new V(p.x, 0.8, p.z);
     if (Math.hypot(head.x-p.x, head.z-p.z) < 0.7 || hands.some(h => h.src && h.mesh.position.distanceTo(chest) < 0.55)) {
       tag(m); hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 250));
     }
   }
+  prey = prey.filter(m => !m.gone);
   const free = prey.filter(m => !m.tagged);
-  if (!free.length || huntTime <= 0) {
+  if (!prey.length || huntTime <= 0) {
     const won = !free.length;
     buildLobby(); needSpawn = true; say(won ? 'صدت الكل! 🔥' : 'خلص الوقت! القرود هربت', won ? '#3f6' : '#f55', 5);
     return;
@@ -462,6 +513,7 @@ function huntStep(dt, head){
 }
 
 function build(){
+  if (mode === 'hunt') { buildHall(); return; }
   const L = LEVELS[level], n = L.n;
   world.clear(); boxes.length = 0;
   scene.background = new THREE.Color(L.sky); scene.fog = new THREE.Fog(L.sky, 4, 24); light.intensity = L.light;
@@ -795,7 +847,7 @@ function update(dt){
   }
 
   head = headPos();
-  if (head.y < -3 || head.y > (inLobby ? 20 : H+1)) needSpawn = true;
+  if (head.y < -3 || head.y > (inLobby ? 20 : mode === 'hunt' ? 12 : H+1)) needSpawn = true;
 
   if (inLobby) {
     timer -= dt; drawBoard();
