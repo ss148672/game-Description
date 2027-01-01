@@ -6,10 +6,11 @@
 #i{position:fixed;top:0;right:0;left:0;padding:12px;background:#0009;text-align:center}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="i"><h1 style="margin:4px">FORKES</h1>🚪 اهرب من 5 مراحل — دوّر المصعد واضغط الزر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>🎤 اسمح للمايك — الوحش يسمعك ويسرع!<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
+<div id="i"><button id="show" style="font-size:18px;padding:6px 16px">🐺 شوف الوحوش</button><h1 style="margin:4px">FORKES</h1>🚪 اهرب من 5 مراحل — دوّر المصعد واضغط الزر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>🎤 اسمح للمايك — الوحش يسمعك ويسرع!<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
 <script type="module">
 import * as THREE from 'three';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
+import {ConvexGeometry} from 'three/addons/geometries/ConvexGeometry.js';
 
 const V = THREE.Vector3;
 const scene = new THREE.Scene();
@@ -70,81 +71,147 @@ function distances(from){
 const cellOf = p => [Math.round(p.x/C), Math.round(p.z/C)];
 const center = ([x,z]) => new V(x*C, 0, z*C);
 
-const skin = new THREE.MeshLambertMaterial({color:0x050505});
-const eye = new THREE.MeshBasicMaterial({color:0xff0000, fog:false});
-const bone = new THREE.MeshLambertMaterial({color:0xe8e0c8, emissive:0x2a2820});
 const blood = new THREE.MeshBasicMaterial({color:0x8a0000});
-function makeMonster(){
-  const m = new THREE.Group();
-  const part = (geo,mat,x,y,z,rx=0,rz=0) => { const p = new THREE.Mesh(geo,mat); p.position.set(x,y,z); p.rotation.set(rx,0,rz); m.add(p); return p; };
-  part(new THREE.CapsuleGeometry(0.2,1.0,4,8), skin, 0,1.25,0);
-  part(new THREE.SphereGeometry(0.32,14,12), skin, 0,2.15,0);                  // راس أسود
-  for (let i=0;i<4;i++) part(new THREE.TorusGeometry(0.22,0.025,6,14,Math.PI), bone, 0,1.05+i*0.17,0.04, Math.PI/2);  // ضلوع
-  part(new THREE.CylinderGeometry(0.03,0.03,0.75), bone, 0,1.3,0.23);
-  part(new THREE.BoxGeometry(0.3,0.1,0.06), blood, 0,2.0,0.28);                // فم
-  for (let i=0;i<6;i++) {
-    part(new THREE.ConeGeometry(0.022,0.08,5), bone, -0.125+i*0.05, 2.02, 0.32, Math.PI);
-    part(new THREE.ConeGeometry(0.018,0.06,5), bone, -0.125+i*0.05, 1.95, 0.32);
+const tooth = new THREE.MeshLambertMaterial({color:0xe8e0c8, emissive:0x35322a});
+const gum = new THREE.MeshBasicMaterial({color:0x2a0000});
+const flat = color => new THREE.MeshLambertMaterial({color, flatShading:true});
+// وحش لكل مرحلة: لون الفرو، العينين، الحجم، ونحافة الجسم
+const WOLVES = [
+  {fur:0x0a0a0a, eye:0xff0000, size:1.0,  thin:1.0,  ribs:false},   // الذيب الأسود
+  {fur:0x55524c, eye:0xffaa00, size:1.05, thin:0.65, ribs:true},    // الذيب الجائع
+  {fur:0x8fa6a8, eye:0x00ffee, size:1.05, thin:0.85, ribs:true},    // الذيب الغريق
+  {fur:0x3a0d08, eye:0xffee00, size:1.18, thin:1.25, ribs:true},    // الذيب الدموي
+  {fur:0x020202, eye:0xffffff, size:1.12, thin:0.8,  ribs:true},    // الميميك
+];
+function hull(parent, mat, points){
+  const m = new THREE.Mesh(new ConvexGeometry(points.map(p => new V(...p))), mat); parent.add(m); return m;
+}
+// عظمة مضلعة: غليظة من طرف ورفيعة من الثاني
+function bar(parent, mat, a, b, r1, r2){
+  const from = new V(...a), d = new V(...b).sub(from), len = d.length();
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, len, 5), mat);
+  m.position.copy(from).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(new V(0,1,0), d.divideScalar(len)); parent.add(m); return m;
+}
+const spike = (parent, mat, a, b, r) => bar(parent, mat, a, b, r, 0.002);
+
+function makeWolf(kind){
+  const W = WOLVES[kind], t = W.thin, m = new THREE.Group(), body = new THREE.Group();
+  const fur = flat(W.fur), eye = new THREE.MeshBasicMaterial({color:W.eye, fog:false});
+  m.add(body); body.scale.setScalar(W.size);
+  // صدر عريض وخصر نحيف وظهر محني
+  hull(body, fur, [[-0.4*t,1.75,-0.1],[0.4*t,1.75,-0.1],[-0.25*t,1.95,-0.3],[0.25*t,1.95,-0.3],[-0.22*t,1.65,0.2],[0.22*t,1.65,0.2],[-0.13*t,1.2,0.05],[0.13*t,1.2,0.05],[-0.14*t,1.25,-0.22],[0.14*t,1.25,-0.22]]);
+  hull(body, fur, [[-0.13*t,1.25,0.04],[0.13*t,1.25,0.04],[-0.13*t,1.25,-0.22],[0.13*t,1.25,-0.22],[-0.22*t,0.85,0.02],[0.22*t,0.85,0.02],[-0.16*t,0.9,-0.18],[0.16*t,0.9,-0.18]]);
+  bar(body, fur, [0,1.8,-0.12], [0,2.05,0.18], 0.2*t, 0.13);
+  // شعر منكوش على الظهر والكتوف
+  for (let i=0;i<60;i++) {
+    const x = (Math.random()-0.5)*0.7*t, y = 1.35+Math.random()*0.7, z = -0.18-Math.random()*0.1;
+    spike(body, fur, [x,y,z], [x*1.35, y+0.05+Math.random()*0.18, z-0.12-Math.random()*0.18], 0.035);
   }
+  if (W.ribs) for (let i=0;i<4;i++) for (const s of [-1,1]) {
+    const y = 1.62-i*0.11;
+    bar(body, tooth, [s*0.02,y,0.2-i*0.035], [s*(0.23-i*0.03)*t, y-0.04, 0.13-i*0.03], 0.018, 0.009);
+  }
+  // الراس: جمجمة وخشم طويل وفك مفتوح
+  const head = new THREE.Group(); head.position.set(0,2.08,0.22); body.add(head);
+  hull(head, fur, [[-0.24,0.14,-0.14],[0.24,0.14,-0.14],[-0.28,-0.06,-0.06],[0.28,-0.06,-0.06],[-0.17,0.17,0.12],[0.17,0.17,0.12],[-0.15,-0.08,0.18],[0.15,-0.08,0.18],[0,0.22,-0.08]]);
+  hull(head, fur, [[-0.12,0.09,0.12],[0.12,0.09,0.12],[-0.13,-0.05,0.15],[0.13,-0.05,0.15],[-0.05,0.02,0.56],[0.05,0.02,0.56],[-0.06,-0.05,0.54],[0.06,-0.05,0.54]]);
+  hull(head, gum, [[-0.05,0.01,0.55],[0.05,0.01,0.55],[-0.035,0.055,0.58],[0.035,0.055,0.58],[0,0,0.6]]);  // الأنف
+  const jaw = new THREE.Group(); jaw.position.set(0,-0.07,0.08); jaw.rotation.x = 0.4; head.add(jaw);
+  hull(jaw, fur, [[-0.12,0,0],[0.12,0,0],[-0.09,-0.09,0.04],[0.09,-0.09,0.04],[-0.045,-0.02,0.42],[0.045,-0.02,0.42],[-0.035,-0.07,0.4],[0.035,-0.07,0.4]]);
+  hull(jaw, gum, [[-0.08,0.005,0.05],[0.08,0.005,0.05],[-0.035,0.005,0.4],[0.035,0.005,0.4],[0,-0.03,0.2]]);
   for (const s of [-1,1]) {
-    part(new THREE.SphereGeometry(0.07,10,8), eye, s*0.12,2.22,0.28);
-    part(new THREE.ConeGeometry(0.07,0.35,6), bone, s*0.22,2.48,0, 0, -s*0.5);  // قرون عظم
-    part(new THREE.CylinderGeometry(0.06,0.035,1.5), skin, s*0.42,1.1,0.05, 0, s*0.18);
-    for (let k=-1;k<=1;k++) part(new THREE.ConeGeometry(0.025,0.28,5), bone, s*0.55+k*0.06, 0.24, 0.07, Math.PI);  // مخالب
-    part(new THREE.CylinderGeometry(0.09,0.05,0.75), skin, s*0.13,0.37,0);
-  }
-  const drops = Array.from({length:10}, (_,i) => {
-    const from = [(Math.random()-0.5)*0.25, 1.95, 0.32];
-    const d = part(new THREE.SphereGeometry(0.028,6,5), blood, ...from);
-    d.userData = {top:from[1]}; d.position.y = Math.random()*from[1];
-    return d;
-  });
-  const pool = part(new THREE.CircleGeometry(0.4,16), blood, 0,0.015,0, -Math.PI/2);
-  m.userData.drops = drops;
-  // مفاصل: كتفين وفخذين عشان يمشي ويهجم
-  m.updateMatrixWorld(true);
-  const solidParts = m.children.filter(p => p !== pool && !drops.includes(p));
-  const limbs = [-1,1].map(s => {
-    const arm = new THREE.Group(), leg = new THREE.Group();
-    arm.position.set(s*0.3,1.8,0); leg.position.set(s*0.13,0.75,0); m.add(arm, leg); m.updateMatrixWorld(true);
-    for (const p of solidParts) {
-      if (p.position.x*s > 0.3 && p.position.y < 1.6) arm.attach(p);
-      else if (Math.abs(p.position.x - s*0.13) < 0.01 && p.position.y < 0.5) leg.attach(p);
+    for (let i=0;i<6;i++) {
+      const z = 0.2+i*0.065, x = s*(0.11-i*0.012), fang = i === 4 ? 2 : 1;
+      spike(head, tooth, [x,-0.045,z], [x,-0.045-0.07*fang,z+0.01], 0.016);
+      spike(jaw, tooth, [x*0.85,0,z-0.1], [x*0.85,0.055*fang,z-0.09], 0.014);
     }
+    hull(head, fur, [[s*0.12,0.13,-0.08],[s*0.25,0.11,-0.1],[s*0.17,0.12,0.02],[s*0.3,0.47,-0.16]]);   // أذن مدببة
+    hull(head, eye, [[s*0.05,0.055,0.19],[s*0.16,0.11,0.15],[s*0.13,0.055,0.18],[s*0.09,0.1,0.17],[s*0.1,0.08,0.21]]);
+    bar(head, fur, [s*0.03,0.08,0.2], [s*0.2,0.17,0.13], 0.025, 0.035);                                 // حاجب معصب
+  }
+  const drops = Array.from({length:10}, () => {
+    const d = new THREE.Mesh(new THREE.ConeGeometry(0.014,0.07,5), blood);
+    d.userData = {top:1.9*W.size}; d.position.set((Math.random()-0.5)*0.16, Math.random()*d.userData.top, (0.45+Math.random()*0.25)*W.size);
+    m.add(d); return d;
+  });
+  const limbs = [-1,1].map(s => {
+    const arm = new THREE.Group(); arm.position.set(s*0.4*t,1.76,-0.05); body.add(arm);
+    bar(arm, fur, [0,0,0], [s*0.17,-0.52,-0.08], 0.13*t, 0.07*t);
+    bar(arm, fur, [s*0.17,-0.52,-0.08], [s*0.2,-1.08,0.18], 0.085*t, 0.045);
+    for (let k=-2;k<=1;k++) {
+      const x = s*0.2+k*0.05+0.025;
+      bar(arm, fur, [s*0.2,-1.08,0.18], [x,-1.22,0.24], 0.028, 0.02);
+      spike(arm, tooth, [x,-1.22,0.24], [x,-1.4,0.36], 0.022);
+    }
+    // رجل ذيب: الركبة لقدام والكعب لورا
+    const leg = new THREE.Group(); leg.position.set(s*0.15,0.92,-0.08); body.add(leg);
+    bar(leg, fur, [0,0,0], [s*0.06,-0.35,0.2], 0.15*t, 0.08*t);
+    bar(leg, fur, [s*0.06,-0.35,0.2], [s*0.08,-0.68,-0.14], 0.08*t, 0.045);
+    bar(leg, fur, [s*0.08,-0.68,-0.14], [s*0.09,-0.9,0.06], 0.05, 0.05);
+    for (let k=-1;k<=1;k++) spike(leg, tooth, [s*0.09+k*0.05,-0.89,0.08], [s*0.09+k*0.07,-0.92,0.22], 0.02);
     return {s, arm, leg};
   });
-  m.userData.limbs = limbs; m.userData.step = Math.random()*6;
-  world.add(m); return m;
+  for (let i=0;i<6;i++) spike(body, fur, [0,0.98-i*0.05,-0.15-i*0.08], [0,0.85-i*0.08,-0.45-i*0.09], 0.09-i*0.01);  // ذيل
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(0.42,9), blood); pool.rotation.x = -Math.PI/2; pool.position.y = 0.015; m.add(pool);
+  m.userData = {drops, limbs, jaw, head, body, step:Math.random()*6};
+  return m;
 }
+
+// الميميك: متنكر على شكل قرد مثلك لين تقرب منه
+function makeMimic(){
+  const m = makeWolf(4), fake = new THREE.Group(), orange = flat(0xe8701a);
+  ball(fake, 0.3, fur, 0,0.72,0, 1,1.2,0.85); ball(fake, 0.18, pad, 0,0.68,0.19, 1,1.25,0.5);
+  ball(fake, 0.25, fur, 0,1.25,0); ball(fake, 0.14, pad, 0,1.17,0.19, 1.15,0.8,0.7);
+  const dot = new THREE.MeshBasicMaterial({color:0x050505});
+  for (const s of [-1,1]) {
+    ball(fake, 0.09, fur, s*0.27,1.28,0); ball(fake, 0.04, dot, s*0.08,1.3,0.23);
+    bar(fake, fur, [s*0.24,0.95,0], [s*0.45,0.15,0.15], 0.09, 0.07); ball(fake, 0.1, fur, s*0.45,0.13,0.16);
+    bar(fake, fur, [s*0.14,0.45,0], [s*0.18,0.02,0.05], 0.11, 0.08);
+  }
+  ball(fake, 0.25, orange, 0,1.4,0, 1.05,0.65,1.05); ball(fake, 0.05, new THREE.MeshBasicMaterial({color:0xfff3a0}), 0,1.48,0.23);
+  m.add(fake);
+  const real = m.children.filter(c => c !== fake);
+  real.forEach(c => c.visible = false);
+  m.userData.reveal = () => { fake.visible = false; real.forEach(c => c.visible = true); m.userData.reveal = null; };
+  return m;
+}
+const makeMonster = kind => { const m = kind === 4 ? makeMimic() : makeWolf(kind); world.add(m); return m; };
 
 // المايك: الصوت يتحلل داخل الجهاز فقط، ما ينحفظ ولا ينرسل
 let analyser, heard = 0, deaf = 0;
 const sfx = new AudioContext();
-// صرخة مصنوعة بالكود
-function scream(loud){
-  sfx.resume(); deaf = 2;
-  const now = sfx.currentTime, len = 1.5;
-  const out = sfx.createGain(); out.connect(sfx.destination);
-  out.gain.setValueAtTime(0.001, now);
-  out.gain.exponentialRampToValueAtTime(loud, now+0.08);
-  out.gain.exponentialRampToValueAtTime(0.001, now+len);
-  const dist = sfx.createWaveShaper(); dist.connect(out);
-  dist.curve = Float32Array.from({length:256}, (_,i) => Math.tanh((i/128-1)*5));
-  const lfo = sfx.createOscillator(), depth = sfx.createGain();
-  lfo.frequency.value = 33; depth.gain.value = 130; lfo.connect(depth); lfo.start(now); lfo.stop(now+len);
-  for (const base of [520, 697, 1130]) {
-    const o = sfx.createOscillator(), g = sfx.createGain(); o.type = 'sawtooth'; g.gain.value = 0.3;
-    o.frequency.setValueAtTime(base, now);
-    o.frequency.exponentialRampToValueAtTime(base*1.9, now+0.35);
-    o.frequency.exponentialRampToValueAtTime(base*0.55, now+len);
-    depth.connect(o.frequency); o.connect(g).connect(dist); o.start(now); o.stop(now+len);
-  }
-  const buf = sfx.createBuffer(1, sfx.sampleRate*len, sfx.sampleRate), data = buf.getChannelData(0);
-  for (let i=0;i<data.length;i++) data[i] = (Math.random()*2-1)*0.5;
-  const noise = sfx.createBufferSource(), band = sfx.createBiquadFilter();
-  noise.buffer = buf; band.type = 'bandpass'; band.frequency.value = 1800; noise.connect(band).connect(dist); noise.start(now);
-}
 const samples = new Float32Array(1024), HEAR_AT = 0.06;
+let clip = null;
+fetch('scream.mp3').then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => sfx.decodeAudioData(b)).then(a => clip = a).catch(() => {});
+function scream(loud){
+  sfx.resume(); deaf = 2.5;
+  const now = sfx.currentTime, out = sfx.createGain(); out.connect(sfx.destination);
+  if (clip) { const src = sfx.createBufferSource(); src.buffer = clip; out.gain.value = loud*2; src.connect(out); src.start(); src.stop(now+3); return; }
+  // حنجرة: طبقة ترتجف وخشونة، تمر على فلاتر تشبه فتحة الفم
+  const len = 1.7, rate = sfx.sampleRate, buf = sfx.createBuffer(1, Math.floor(rate*len), rate), d = buf.getChannelData(0);
+  let phase = 0, sub = 0, jitter = 0;
+  for (let i=0;i<d.length;i++) {
+    const t = i/rate;
+    jitter = jitter*0.995 + (Math.random()-0.5)*0.012;
+    const pitch = (t < 0.18 ? 380 + t*3600 : 1030 - (t-0.18)*330) * (1 + jitter + 0.025*Math.sin(t*38));
+    phase += pitch/rate; sub += pitch/rate/2;
+    const voice = 2*(phase%1) - 1 + 0.5*(2*(sub%1) - 1)*(t > 0.5 ? 1 : 0.2);
+    const rough = 0.65 + 0.35*Math.sin(2*Math.PI*72*t + jitter*40);
+    d[i] = (voice*rough + (Math.random()-0.5)*0.9) * Math.min(1, t/0.04) * Math.min(1, (len-t)/0.45);
+  }
+  const src = sfx.createBufferSource(); src.buffer = buf;
+  const drive = sfx.createWaveShaper(); drive.curve = Float32Array.from({length:512}, (_,i) => Math.tanh((i/256-1)*2.5));
+  for (const [freq, q, gain] of [[900,5,1],[1500,7,0.8],[2900,9,0.6],[4100,10,0.3]]) {
+    const band = sfx.createBiquadFilter(), g = sfx.createGain();
+    band.type = 'bandpass'; band.frequency.value = freq; band.Q.value = q; g.gain.value = gain*2.2;
+    src.connect(band).connect(g).connect(drive);
+  }
+  drive.connect(out); out.gain.value = loud;
+  const echo = sfx.createDelay(), back = sfx.createGain(); echo.delayTime.value = 0.13; back.gain.value = 0.3;
+  drive.connect(echo).connect(back).connect(out); back.connect(echo);
+  src.start(); setTimeout(() => out.disconnect(), 3000);
+}
 navigator.mediaDevices?.getUserMedia({audio:{echoCancellation:true}}).then(stream => {
   analyser = sfx.createAnalyser(); analyser.fftSize = 1024;
   sfx.createMediaStreamSource(stream).connect(analyser);
@@ -168,6 +235,9 @@ function animateMonster(mesh, dt, head){
   }
   mesh.position.y = moving ? Math.abs(Math.sin(u.step))*0.07 : 0;
   mesh.rotation.z = Math.sin(u.step*0.5)*(attack ? 0.12 : 0.05);
+  u.jaw.rotation.x = attack ? 0.75 + Math.sin(u.step*3)*0.15 : 0.35 + Math.sin(u.step*0.7)*0.08;
+  u.head.rotation.z = Math.sin(u.step*1.7)*(Math.random() < 0.04 ? 0.5 : 0.08);
+  u.body.rotation.x = attack ? 0.22 : 0.08;
 }
 
 function decorate(n){
@@ -254,6 +324,7 @@ const veil = new THREE.Mesh(new THREE.SphereGeometry(0.25,16,12),
 veil.renderOrder = 9; veil.visible = false; camera.add(veil);
 const DEATH = 3;
 function kill(m){
+  m.mesh.userData.reveal?.();
   const f = camera.getWorldDirection(new V()).setY(0).normalize();
   dying = {mesh:m.mesh, f, t:0};
   sign.visible = false; vel.set(0,0,0); hands.forEach(h => h.anchor = null);
@@ -261,18 +332,19 @@ function kill(m){
   hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 1200));
 }
 function animateDeath(dt, head){
-  const d = dying, t = (d.t += dt), near = 1.1 - 0.45*Math.min(1, t/0.35), shake = t < 2.2 ? 0.035 : 0;
+  const d = dying, t = (d.t += dt), near = 1.6 - 0.65*Math.min(1, t/0.35), shake = t < 2.2 ? 0.035 : 0;
   d.mesh.position.copy(head).addScaledVector(d.f, near);
   d.mesh.position.x += (Math.random()-0.5)*shake;
   d.mesh.position.y = head.y - 2.1 + (Math.random()-0.5)*shake;
   d.mesh.rotation.set(0, Math.atan2(-d.f.x, -d.f.z), Math.sin(t*23)*0.12);
+  d.mesh.userData.jaw.rotation.x = 0.8 + Math.sin(t*30)*0.2;
   for (const {s, arm} of d.mesh.userData.limbs) arm.rotation.x = -1.9 + Math.sin(t*18 + s*2)*0.6;
   veil.visible = true;
   veil.material.color.set(t < 2.2 ? 0xaa0000 : 0x000000);
   veil.material.opacity = t < 2.2 ? 0.08 + 0.2*Math.abs(Math.sin(t*9)) : Math.min(1, (t-2.2)/0.5);
   if (t >= DEATH) {
     dying = null; veil.visible = false;
-    buildLobby(); needSpawn = true; say('مسكك الوحش! ارجع حاول', '#f55');
+    build(); needSpawn = true; say('مسكك الوحش! حاول مرة ثانية', '#f55', 2.5);
   }
 }
 
@@ -299,7 +371,7 @@ function build(){
   const spots = q.filter(([x,z]) => d[x][z] >= max*0.5);
   monsters = Array.from({length:L.monsters}, () => {
     const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? far;
-    const mesh = makeMonster(); mesh.position.copy(center(cell));
+    const mesh = makeMonster(level); mesh.position.copy(center(cell));
     return {mesh, cell, target:null, unseen:9};
   });
 }
@@ -581,7 +653,11 @@ function update(dt){
     if (len > 0.001) { m.mesh.rotation.y = Math.atan2(step.x, step.z); p.addScaledVector(step, Math.min(1, move/len)); }
     if (len <= move || same) { m.cell = same ? cellOf(p) : m.target; m.target = null; }
     m.unseen += dt;
-    if (canSee(p, head)) { if (m.unseen > 4) scream(0.22); m.unseen = 0; }
+    const u = m.mesh.userData;
+    if (canSee(p, head)) {
+      if (u.reveal) { if (Math.hypot(head.x-p.x, head.z-p.z) < 4) { u.reveal(); scream(0.35); say('ميميك!!!', '#f33', 1.5); m.unseen = 0; } }
+      else { if (m.unseen > 4) scream(0.22); m.unseen = 0; }
+    }
     if (Math.hypot(head.x-p.x, head.z-p.z) < 0.7) { kill(m); return; }
   }
 }
@@ -596,7 +672,24 @@ function spawn(){
 }
 
 renderer.xr.addEventListener('sessionstart', () => { sfx.resume(); needSpawn = true; });
+let model = null, shown = -1, saved = null;
+const NAMES = ['الذيب الأسود','الذيب الجائع','الذيب الغريق','الذيب الدموي','الميميك'];
+const show = document.getElementById('show');
+function hideModel(){ if (model) scene.remove(model); model = null; world.visible = true; if (saved) { [scene.background, scene.fog] = saved; saved = null; } }
+show.addEventListener('click', () => {
+  hideModel(); shown = (shown+1) % 11;
+  if (shown === 10) { show.textContent = '🐺 شوف الوحوش'; return; }
+  const kind = shown >> 1;
+  model = makeMonster(kind); if (shown % 2) { model.userData.reveal?.(); scream(0.2); }
+  if (kind === 4 && shown % 2 === 0) show.textContent = 'الميميك متنكر.. اضغط';
+  else show.textContent = `مرحلة ${kind+1}: ${NAMES[kind]} ◀`;
+  scene.add(model); model.position.set(0,0,-2.4); world.visible = false;
+  saved = [scene.background, scene.fog]; scene.background = new THREE.Color(0x77767c); scene.fog = null;
+});
+renderer.xr.addEventListener('sessionstart', hideModel);
+
 renderer.setAnimationLoop(() => {
+  if (model) model.rotation.y = Math.sin(performance.now()/1400)*0.8;
   const dt = Math.min(clock.getDelta(), 1/30);
   if (renderer.xr.isPresenting && dt > 0) {
     renderer.xr.updateCamera(camera);
