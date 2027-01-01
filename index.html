@@ -592,6 +592,194 @@ let modeButtons = [];
 function showMode(){
   for (const b of modeButtons) { b.knob.material.color.set(b.mode === mode ? 0x22ff66 : 0xff2222); }
 }
+// ───── الغرف (لعب مع الأصحاب): اللي عندهم نفس الكود يشوفون بعض في اللوبي ─────
+let peer = null, links = [], hosting = false, room = '', netStatus = 'اكتب كود واضغط ENTER', sendIn = 0, attempt = 0;
+const others = new Map();
+function makeAvatar(){
+  const g = new THREE.Group(), skin = new THREE.MeshLambertMaterial({color:0x2f7fe0}), face = new THREE.MeshLambertMaterial({color:0x2b2f38});
+  const head = new THREE.Group(), torso = new THREE.Group(); g.add(head, torso);
+  ball(head, 0.15, skin, 0,0,0.03); ball(head, 0.09, face, 0,-0.045,-0.09, 1.15,0.8,0.8);
+  for (const s of [-1,1]) ball(head, 0.03, new THREE.MeshBasicMaterial({color:0xffffff}), s*0.055,0.035,-0.11);
+  ball(torso, 0.19, skin, 0,0,0, 1.15,1.35,0.8);
+  const hand = () => { const h = new THREE.Group(); ball(h, 0.08, skin, 0,0,0, 1,0.6,1.1); g.add(h); return h; };
+  const arm = () => { const a = new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.065,1,10), skin); g.add(a); return a; };
+  scene.add(g);
+  return {g, skin, head, torso, hands:[hand(), hand()], arms:[arm(), arm()], seen:0, lobby:false};
+}
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+function receive(id, msg){
+  if (!msg || !nums(msg.h,7) || !nums(msg.l,7) || !nums(msg.r,7) || !COLORS.includes(msg.c)) return;
+  let a = others.get(id);
+  if (!a) { if (others.size >= 5) return; a = makeAvatar(); others.set(id, a); }
+  const put = (o, v) => { o.position.fromArray(v); o.quaternion.fromArray(v, 3); };
+  put(a.head, msg.h); put(a.hands[0], msg.l); put(a.hands[1], msg.r); a.skin.color.set(msg.c);
+  a.torso.position.copy(a.head.position); a.torso.position.y -= 0.5;
+  a.hands.forEach((h,i) => {
+    const from = a.torso.position.clone(); from.y += 0.13;
+    from.add(new V(i ? 0.2 : -0.2, 0, 0).applyQuaternion(a.head.quaternion));
+    stretch(a.arms[i], from, h.position);
+  });
+  a.lobby = !!msg.lobby; a.seen = performance.now();
+}
+function drop(id){ const a = others.get(id); if (a) scene.remove(a.g); others.delete(id); }
+function leaveRoom(){
+  attempt++; peer?.destroy(); peer = null; links = []; hosting = false; room = '';
+  [...others.keys()].forEach(drop);
+}
+function wire(conn){
+  conn.on('open', () => {
+    if (hosting && links.length >= 5) { conn.close(); return; }
+    links.push(conn); if (!hosting) netStatus = `دخلت الغرفة ${room}`;
+  });
+  conn.on('data', data => {
+    if (hosting) {                                   // صاحب الغرفة يوزع على الباقين
+      receive(conn.peer, data);
+      links.forEach(c => c !== conn && c.open && c.send({...data, id:conn.peer}));
+    } else if (typeof data?.id === 'string') receive(data.id, data);
+  });
+  conn.on('close', () => { links = links.filter(c => c !== conn); drop(conn.peer); if (!hosting) netStatus = 'انقطع الاتصال بالغرفة'; drawScreen(); });
+}
+async function joinRoom(code){
+  leaveRoom(); room = code; netStatus = 'جاري الاتصال…'; drawScreen();
+  const mine = attempt, id = 'forkes-v1-' + code;
+  try {
+    const {Peer} = await import('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm');
+    if (mine !== attempt) return;
+    peer = new Peer(id);
+    peer.on('open', () => { hosting = true; netStatus = `فتحت الغرفة ${code}`; drawScreen(); });
+    peer.on('connection', wire);
+    peer.on('error', e => {
+      if (mine !== attempt) return;
+      if (e.type !== 'unavailable-id') { netStatus = 'ما قدرت أتصل، جرب مرة ثانية'; drawScreen(); return; }
+      peer.destroy(); peer = new Peer();             // الغرفة موجودة: ندخلها
+      peer.on('open', () => { wire(peer.connect(id)); setTimeout(drawScreen, 1500); });
+      peer.on('error', () => { netStatus = 'ما قدرت أدخل الغرفة'; drawScreen(); });
+    });
+  } catch { netStatus = 'ما فيه اتصال بالإنترنت'; drawScreen(); }
+}
+function netTick(dt, head){
+  const now = performance.now();
+  for (const [id,a] of others) { if (now - a.seen > 4000) drop(id); else a.g.visible = inLobby && a.lobby; }
+  if ((sendIn -= dt) > 0 || !links.length) return;
+  sendIn = 1/15;
+  const pack = (p, q) => [...p.toArray(), ...q.toArray()];
+  const q = camera.getWorldQuaternion(new THREE.Quaternion());
+  const hand = side => { const h = hands.find(h => h.src?.handedness === side); return h ? pack(h.mesh.position, h.mesh.quaternion) : pack(head, q); };
+  const msg = {h:pack(head, q), l:hand('left'), r:hand('right'), c:playerColor, lobby:inLobby};
+  links.forEach(c => c.open && c.send(hosting ? {...msg, id:'host'} : msg));
+}
+
+// ───── الكمبيوتر ─────
+let pc = null, typed = '';
+function drawScreen(){
+  if (!pc) return;
+  const c = pc.cv.getContext('2d'); c.fillStyle = '#031a08'; c.fillRect(0,0,512,300);
+  c.fillStyle = '#3f6'; c.textAlign = 'center'; c.font = 'bold 36px monospace'; c.fillText('FORKES COMPUTER', 256, 50);
+  c.font = 'bold 30px sans-serif'; c.fillText('كود الغرفة', 256, 105);
+  c.font = 'bold 66px monospace'; c.fillText((typed + '______').slice(0,6), 256, 180);
+  c.font = '28px sans-serif'; c.fillText(netStatus, 256, 235, 490);
+  c.fillText(room ? `اللاعبين: ${others.size+1}` : 'عط الكود لأصحابك بس', 256, 275);
+  pc.tex.needsUpdate = true;
+}
+function makeComputer(){
+  if (pc) return pc;
+  const group = new THREE.Group(), cv = document.createElement('canvas'); cv.width = 512; cv.height = 300;
+  const tex = new THREE.CanvasTexture(cv), lambert = c => new THREE.MeshLambertMaterial({color:c});
+  const part = (x,y,z,w,h,d,m) => { const o = new THREE.Mesh(cube, m); o.scale.set(w,h,d); o.position.set(x,y,z); group.add(o); return o; };
+  part(0,0.45,-0.05,1.5,0.9,0.6,lambert(0x5b3a22));
+  part(0,1.52,-0.34,1.1,0.72,0.12,lambert(0xb9b29a));
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.98,0.58), new THREE.MeshBasicMaterial({map:tex, fog:false})); screen.position.set(0,1.52,-0.275); group.add(screen);
+  part(0,1.1,-0.3,0.18,0.14,0.1,lambert(0x8a846f));
+  const keys = [], layout = ['1234567890','QWERTYUIOP','ASDFGHJKL⌫','ZXCVBNM'];
+  const addKey = (label, x, z, w=0.11) => {
+    const k = document.createElement('canvas'); k.width = Math.round(w*1000); k.height = 110;
+    const c = k.getContext('2d'); c.fillStyle = '#ddd8c4'; c.fillRect(0,0,k.width,110); c.fillStyle = '#111'; c.font = `bold ${label.length > 1 ? 44 : 70}px sans-serif`;
+    c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(label, k.width/2, 60);
+    const side = lambert(0x9a957f), top = new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(k)});
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w-0.012,0.04,0.095), [side,side,top,side,side,side]); m.position.set(x,0.93,z); group.add(m);
+    keys.push({label, mesh:m, down:new Set()});
+  };
+  layout.forEach((row,r) => [...row].forEach((ch,i) => addKey(ch, (i - (row.length-1)/2)*0.125 + (r === 3 ? -0.19 : 0), -0.17 + r*0.115)));
+  addKey('ENTER', 0.4, 0.175, 0.24); addKey('EXIT', 0.4, 0.29, 0.24);
+  pc = {group, keys, cv, tex};
+  drawScreen(); return pc;
+}
+function press(label){
+  if (label === '⌫') typed = typed.slice(0,-1);
+  else if (label === 'ENTER') { if (typed.length >= 3) joinRoom(typed); else netStatus = 'الكود لازم 3 حروف أو أكثر'; }
+  else if (label === 'EXIT') { leaveRoom(); typed = ''; netStatus = 'طلعت من الغرفة'; }
+  else if (typed.length < 6) typed += label;
+  boing(700); drawScreen();
+}
+let screenIn = 0;
+function updateComputer(dt){
+  if (!pc) return;
+  pc.group.updateMatrixWorld(true);
+  for (const k of pc.keys) {
+    const at = k.mesh.getWorldPosition(new V()); at.y += 0.04;
+    for (const h of hands) {
+      const near = h.src && h.mesh.position.distanceTo(at) < 0.085;
+      if (near && !k.down.has(h) && !h.typing) { k.down.add(h); h.typing = k; press(k.label); }
+      if (!near) { k.down.delete(h); if (h.typing === k) h.typing = null; }
+    }
+    k.mesh.position.y = k.down.size ? 0.915 : 0.93;
+  }
+  if ((screenIn -= dt) <= 0) { screenIn = 1; drawScreen(); }
+}
+
+// ───── كاميرا التصوير: امسكها بزر القبضة وصور بالزناد ─────
+let photoCam = null;
+const shot = new THREE.WebGLRenderTarget(640, 480), lens = new THREE.PerspectiveCamera(60, 4/3, 0.05, 80);
+const photoMat = new THREE.MeshBasicMaterial({color:0x222222, fog:false});
+function makePhotoCam(){
+  if (photoCam) return photoCam;
+  const g = new THREE.Group(), black = new THREE.MeshLambertMaterial({color:0x17171a}), silver = new THREE.MeshLambertMaterial({color:0xb8bcc4});
+  const body = new THREE.Mesh(cube, black); body.scale.set(0.26,0.18,0.1); g.add(body);
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.065,0.07,0.08,20), silver); ring.rotation.x = Math.PI/2; ring.position.z = -0.08; g.add(ring);
+  const glass = new THREE.Mesh(new THREE.CircleGeometry(0.045,20), new THREE.MeshBasicMaterial({color:0x2a4a7a})); glass.rotation.y = Math.PI; glass.position.z = -0.121; g.add(glass);
+  const button = new THREE.Mesh(cube, new THREE.MeshBasicMaterial({color:0xff2222})); button.scale.set(0.04,0.025,0.04); button.position.set(0.08,0.1,0); g.add(button);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(0.2,0.14), photoMat); back.position.z = 0.052; g.add(back);
+  photoCam = {g, holder:null, trigger:false, home:new V()};
+  return photoCam;
+}
+function snap(){
+  const cam = photoCam.g;
+  cam.getWorldPosition(lens.position); cam.getWorldQuaternion(lens.quaternion);
+  lens.position.add(new V(0,0,-0.14).applyQuaternion(lens.quaternion));
+  photoMat.map = null; photoMat.needsUpdate = true;
+  const xr = renderer.xr.enabled; if (myHead) myHead.visible = true;
+  renderer.xr.enabled = false; renderer.setRenderTarget(shot); renderer.clear(); renderer.render(scene, lens);
+  const px = new Uint8Array(640*480*4); renderer.readRenderTargetPixels(shot, 0, 0, 640, 480, px);
+  renderer.setRenderTarget(null); renderer.xr.enabled = xr; if (myHead) myHead.visible = false;
+  // نقلب الصورة ونفتحها عشان تنحفظ
+  const cv = document.createElement('canvas'); cv.width = 640; cv.height = 480;
+  const c = cv.getContext('2d'), img = c.createImageData(640,480);
+  for (let y=0;y<480;y++) for (let x=0;x<640;x++) for (let k=0;k<4;k++) {
+    const v = px[((479-y)*640+x)*4+k]; img.data[(y*640+x)*4+k] = k === 3 ? 255 : 255*Math.pow(v/255, 1/2.2);
+  }
+  c.putImageData(img,0,0);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  photoMat.map?.dispose(); photoMat.map = tex; photoMat.color.set(0xffffff); photoMat.needsUpdate = true;
+  let link = document.getElementById('photo');
+  if (!link) { link = document.createElement('a'); link.id = 'photo'; link.download = 'forkes-photo.png'; link.style.cssText = 'display:block;color:#fd0'; link.textContent = '📸 حمّل آخر صورة'; document.getElementById('i').append(link); }
+  link.href = cv.toDataURL('image/png');
+  boing(1500); say('📸 تم التصوير', '#fff', 1);
+}
+function updatePhotoCam(){
+  if (!photoCam) return;
+  const p = photoCam, g = p.g;
+  for (const h of hands) {
+    const grip = h.src?.gamepad?.buttons[1]?.pressed;
+    if (!p.holder && grip && h.mesh.position.distanceTo(g.position) < 0.3) p.holder = h;
+  }
+  const h = p.holder; if (!h) return;
+  if (!h.src?.gamepad?.buttons[1]?.pressed) { p.holder = null; g.position.copy(p.home); g.rotation.set(0,0,0); return; }
+  g.position.copy(h.mesh.position).add(new V(0,0.1,-0.04).applyQuaternion(h.mesh.quaternion)); g.quaternion.copy(h.mesh.quaternion);
+  const trigger = !!h.src.gamepad.buttons[0]?.pressed;
+  if (trigger && !p.trigger) snap();
+  p.trigger = trigger;
+}
+
 let lobbyAnim = [], colorButtons = [], mirror = null, myHead = null;
 function makeMirror(){
   if (mirror) return mirror;
@@ -636,6 +824,12 @@ function decorateLobby(mid, textBoard){
   glass.position.copy(mp); glass.rotation.y = -Math.PI/4; world.add(glass);
   const frame = new THREE.Mesh(new THREE.PlaneGeometry(2.6,2.6), glow(0xd4a017));
   frame.position.set(mp.x+0.03, mp.y, mp.z-0.03); frame.rotation.y = -Math.PI/4; world.add(frame);
+  // الكمبيوتر والكاميرا
+  const computer = makeComputer(); computer.group.position.set(mid-3.6, 0, mid+1.6); computer.group.rotation.y = Math.PI/2; world.add(computer.group);
+  solid(mid-3.65, 0.4, mid+1.6, 0.5, 0.8, 1.4);
+  const camProp = makePhotoCam(); camProp.home.set(mid+2.4, 1.05, mid+0.4); camProp.holder = null; camProp.g.position.copy(camProp.home); camProp.g.rotation.set(0,0,0); world.add(camProp.g);
+  block(camProp.home.x, 0.47, camProp.home.z, 0.3, 0.94, 0.3, plank);
+  const camTag = textBoard(0.9, 0.28, [['الكاميرا 📸','#fd0']]); camTag.position.set(camProp.home.x, 0.7, camProp.home.z+0.17);
   // اسم OWNER ذهبي فوق شخصيتك
   const tagCv = document.createElement('canvas'); tagCv.width = 512; tagCv.height = 128;
   const tc = tagCv.getContext('2d'); tc.font = 'bold 96px sans-serif'; tc.textAlign = 'center';
@@ -844,9 +1038,9 @@ function updateBody(head){
     const {upper, lower, elbow} = arms[i]; upper.visible = lower.visible = elbow.visible = !!h.src; if (!h.src) return;
     const side = h.src.handedness === 'left' ? -1 : 1, from = at(side*0.2, 0.13, 0);
     const to = new V(0,0,0.17).applyQuaternion(h.mesh.quaternion).add(h.mesh.position);
-    const bend = Math.max(0.05, 0.22 - from.distanceTo(to)*0.2);
+    const bend = 0;   // ذراع مستقيمة
     const mid = from.clone().add(to).multiplyScalar(0.5).addScaledVector(right, side*bend).addScaledVector(f, -bend*0.6); mid.y -= bend*0.6;
-    stretch(upper, from, mid); stretch(lower, mid, to); elbow.position.copy(mid);
+    stretch(upper, from, mid); stretch(lower, mid, to); elbow.position.copy(mid); elbow.visible = false;
   });
   const pace = performance.now()/110, run = Math.min(1, Math.hypot(vel.x, vel.z)/3);
   for (const {s, upper, lower, knee, foot} of legs) {
@@ -941,6 +1135,7 @@ function update(dt){
   if (inLobby) {
     timer -= dt; drawBoard();
     lobbyAnim.forEach(f => f(performance.now()/1000));
+    updateComputer(dt); updatePhotoCam();
     for (const b of colorButtons) if (b.color !== playerColor && hands.some(h => h.src && h.mesh.position.distanceTo(b.pos) < 0.22)) {
       playerColor = b.color; setSkin(mode === 'hunt'); b.paint();
       hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 80)); say('تم تغيير اللون 🎨', '#3f6', 1.5);
@@ -1039,6 +1234,7 @@ renderer.setAnimationLoop(() => {
     const eyePos = headPos();
     for (const m of monsters) if (!dying && ride <= 0) animateMonster(m.mesh, dt, eyePos);
     updateBody(eyePos);
+    netTick(dt, eyePos);
     ambience(inLobby ? 5 : level);
     for (const m of monsters) for (const d of m.mesh.userData.drops) {
       d.position.y -= dt*1.2; if (d.position.y < 0.03) d.position.y = d.userData.top;
