@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>الباكرومز VR</title>
+<title>FORKES VR</title>
 <style>body{margin:0;background:#123;font-family:sans-serif;color:#fff}
 #i{position:fixed;top:0;right:0;left:0;padding:12px;background:#0009;text-align:center}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="i">🚪 اهرب من 5 مراحل — دوّر الباب الأخضر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>🎤 اسمح للمايك — الوحش يسمعك ويسرع!<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
+<div id="i"><h1 style="margin:4px">FORKES</h1>🚪 اهرب من 5 مراحل — دوّر المصعد واضغط الزر ولا تخلي الوحوش تمسكك<br>ادفع الأرض بيدينك عشان تتحرك — العصا اليمين للدوران<br>🎤 اسمح للمايك — الوحش يسمعك ويسرع!<br>افتح من متصفح النظارة واضغط ENTER VR وتأكد إن المكان حولك فاضي</div>
 <script type="module">
 import * as THREE from 'three';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
@@ -94,28 +94,186 @@ function makeMonster(){
     part(new THREE.CylinderGeometry(0.09,0.05,0.75), skin, s*0.13,0.37,0);
   }
   const drops = Array.from({length:10}, (_,i) => {
-    const from = i < 5 ? [(Math.random()-0.5)*0.25, 1.95, 0.32] : [(i%2 ? 0.55 : -0.55), 0.6, 0.08];
+    const from = [(Math.random()-0.5)*0.25, 1.95, 0.32];
     const d = part(new THREE.SphereGeometry(0.028,6,5), blood, ...from);
     d.userData = {top:from[1]}; d.position.y = Math.random()*from[1];
     return d;
   });
   const pool = part(new THREE.CircleGeometry(0.4,16), blood, 0,0.015,0, -Math.PI/2);
   m.userData.drops = drops;
+  // مفاصل: كتفين وفخذين عشان يمشي ويهجم
+  m.updateMatrixWorld(true);
+  const solidParts = m.children.filter(p => p !== pool && !drops.includes(p));
+  const limbs = [-1,1].map(s => {
+    const arm = new THREE.Group(), leg = new THREE.Group();
+    arm.position.set(s*0.3,1.8,0); leg.position.set(s*0.13,0.75,0); m.add(arm, leg); m.updateMatrixWorld(true);
+    for (const p of solidParts) {
+      if (p.position.x*s > 0.3 && p.position.y < 1.6) arm.attach(p);
+      else if (Math.abs(p.position.x - s*0.13) < 0.01 && p.position.y < 0.5) leg.attach(p);
+    }
+    return {s, arm, leg};
+  });
+  m.userData.limbs = limbs; m.userData.step = Math.random()*6;
   world.add(m); return m;
 }
 
 // المايك: الصوت يتحلل داخل الجهاز فقط، ما ينحفظ ولا ينرسل
-let audio, analyser, heard = 0;
+let analyser, heard = 0, deaf = 0;
+const sfx = new AudioContext();
+// صرخة مصنوعة بالكود
+function scream(loud){
+  sfx.resume(); deaf = 2;
+  const now = sfx.currentTime, len = 1.5;
+  const out = sfx.createGain(); out.connect(sfx.destination);
+  out.gain.setValueAtTime(0.001, now);
+  out.gain.exponentialRampToValueAtTime(loud, now+0.08);
+  out.gain.exponentialRampToValueAtTime(0.001, now+len);
+  const dist = sfx.createWaveShaper(); dist.connect(out);
+  dist.curve = Float32Array.from({length:256}, (_,i) => Math.tanh((i/128-1)*5));
+  const lfo = sfx.createOscillator(), depth = sfx.createGain();
+  lfo.frequency.value = 33; depth.gain.value = 130; lfo.connect(depth); lfo.start(now); lfo.stop(now+len);
+  for (const base of [520, 697, 1130]) {
+    const o = sfx.createOscillator(), g = sfx.createGain(); o.type = 'sawtooth'; g.gain.value = 0.3;
+    o.frequency.setValueAtTime(base, now);
+    o.frequency.exponentialRampToValueAtTime(base*1.9, now+0.35);
+    o.frequency.exponentialRampToValueAtTime(base*0.55, now+len);
+    depth.connect(o.frequency); o.connect(g).connect(dist); o.start(now); o.stop(now+len);
+  }
+  const buf = sfx.createBuffer(1, sfx.sampleRate*len, sfx.sampleRate), data = buf.getChannelData(0);
+  for (let i=0;i<data.length;i++) data[i] = (Math.random()*2-1)*0.5;
+  const noise = sfx.createBufferSource(), band = sfx.createBiquadFilter();
+  noise.buffer = buf; band.type = 'bandpass'; band.frequency.value = 1800; noise.connect(band).connect(dist); noise.start(now);
+}
 const samples = new Float32Array(1024), HEAR_AT = 0.06;
 navigator.mediaDevices?.getUserMedia({audio:{echoCancellation:true}}).then(stream => {
-  audio = new AudioContext(); analyser = audio.createAnalyser(); analyser.fftSize = 1024;
-  audio.createMediaStreamSource(stream).connect(analyser);
+  analyser = sfx.createAnalyser(); analyser.fftSize = 1024;
+  sfx.createMediaStreamSource(stream).connect(analyser);
 }).catch(() => {});
-addEventListener('click', () => audio?.resume());
+addEventListener('click', () => sfx.resume());
 function volume(){
   if (!analyser) return 0;
   analyser.getFloatTimeDomainData(samples);
   return Math.sqrt(samples.reduce((t,v) => t+v*v, 0) / samples.length);
+}
+
+function animateMonster(mesh, dt, head){
+  const u = mesh.userData, dist = Math.hypot(head.x-mesh.position.x, head.z-mesh.position.z);
+  const moving = grace <= 0, attack = moving && dist < 2.8;
+  u.step += dt*(moving ? (heard > 0 ? 13 : 8) : 1.5);
+  const swing = Math.sin(u.step)*(moving ? 0.65 : 0.05);
+  for (const {s, arm, leg} of u.limbs) {
+    leg.rotation.x = swing*s;
+    const goal = attack ? -1.6 + Math.sin(u.step*2 + s)*0.25 : -swing*s*0.7;
+    arm.rotation.x += (goal - arm.rotation.x)*Math.min(1, dt*10);
+  }
+  mesh.position.y = moving ? Math.abs(Math.sin(u.step))*0.07 : 0;
+  mesh.rotation.z = Math.sin(u.step*0.5)*(attack ? 0.12 : 0.05);
+}
+
+function decorate(n){
+  const mat = c => new THREE.MeshLambertMaterial({color:c});
+  const glow = c => new THREE.MeshBasicMaterial({color:c});
+  const wood = mat(0x8a5a32), tile = glow(0x6fa9b0), pipe = mat(0x8c5b3c), stain = mat(0x4a0505), damp = mat(0x5e5020), wire = glow(0x050505), paper = mat(0x9c8a38);
+  const water = new THREE.MeshLambertMaterial({color:0x35b7d0, transparent:true, opacity:0.45});
+  const disc = (x,z,r,m) => { const d = new THREE.Mesh(new THREE.CircleGeometry(r,14), m); d.rotation.x = -Math.PI/2; d.position.set(x,0.012,z); world.add(d); };
+  for (let x=1;x<n-1;x++) for (let z=1;z<n-1;z++) {
+    if (grid[x][z]) continue;
+    const cx = x*C, cz = z*C;
+    if (level === 0 && Math.random() < 0.3) disc(cx+Math.random()-0.5, cz+Math.random()-0.5, 0.3+Math.random()*0.4, damp);
+    if (level === 2) block(cx, 0.08, cz, C, 0.01, C, water);
+    if (level === 4 && Math.random() < 0.3) disc(cx+Math.random()-0.5, cz+Math.random()-0.5, 0.15+Math.random()*0.35, stain);
+    if (level === 4 && Math.random() < 0.25) block(cx+Math.random()-0.5, H-0.4, cz+Math.random()-0.5, 0.03, 0.8, 0.03, wire);
+    for (const [a,b] of DIRS) {
+      if (!grid[x+a][z+b]) continue;
+      // قطعة ملاصقة للجدار: عرضها على طول الجدار
+      const strip = (y, along, h, deep, m, off=0) => {
+        const gap = C/2 - deep/2;
+        block(cx + a*gap + (a ? 0 : off), y, cz + b*gap + (b ? 0 : off), a ? deep : along, h, b ? deep : along, m);
+      };
+      if (level === 0) { strip(0.1, C, 0.2, 0.04, paper); for (const o of [-1,0,1]) strip(1.6, 0.05, 2.8, 0.01, paper, o); }
+      if (level === 1 && Math.random() < 0.35) { for (const y of [0.9,1.8]) { strip(y, 2, 0.07, 0.35, wood); strip(y+0.27, 0.5, 0.45, 0.3, wood, Math.random()*1.2-0.6); } }
+      if (level === 2) { for (const y of [0.5,1.2,1.9,2.6]) strip(y, C, 0.03, 0.01, tile); for (const o of [-0.75,0,0.75]) strip(1.5, 0.03, 3, 0.012, tile, o); }
+      if (level === 3) { strip(2.6, C, 0.18, 0.18, pipe); strip(2.25, C, 0.09, 0.09, pipe); if (Math.random() < 0.3) strip(1.25, 0.14, 2.5, 0.14, pipe, Math.random()*2-1); }
+      if (level === 4 && Math.random() < 0.2) for (const o of [-0.15,0,0.15]) strip(1.4+o, 0.05, 0.9, 0.01, stain, o);
+    }
+  }
+}
+
+let lift = null, ride = 0, dying = null;
+function makeLift(cell){
+  const [x,z] = cell, [a,b] = DIRS.find(([a,b]) => grid[x+a]?.[z+b] === 0);
+  const c = center(cell), side = new V(-b,0,a), door = new V(a,0,b);
+  const metal = new THREE.MeshLambertMaterial({color:0x9aa2aa}), dark = new THREE.MeshLambertMaterial({color:0x4a5058});
+  const at = (f, sd, y) => c.clone().addScaledVector(door,f).addScaledVector(side,sd).setY(y);
+  const size = (alongDoor, w, h) => new V(a ? alongDoor : w, h, a ? w : alongDoor);
+  const panel = (p, d, mat, isSolid=true) => { block(p.x,p.y,p.z,d.x,d.y,d.z,mat); if (isSolid) solid(p.x,p.y,p.z,d.x,d.y,d.z); };
+  // جدران المصعد: كل الجهات ما عدا جهة الباب
+  for (const [i,j] of DIRS) {
+    if (i === a && j === b) continue;
+    block(c.x+i*1.44, H/2, c.z+j*1.44, i ? 0.1 : C, H, j ? 0.1 : C, metal);
+    solid(c.x+i*1.44, H/2, c.z+j*1.44, i ? 0.1 : C, H, j ? 0.1 : C);
+  }
+  panel(at(0,0,0.02), size(2.8,2.8,0.04), dark, false);
+  panel(at(1.45,0,2.7), size(0.14,C,0.6), dark);
+  panel(at(1.53,0,2.7), size(0.04,0.8,0.2), new THREE.MeshBasicMaterial({color:0x22ff66, fog:false}), false);
+  panel(at(0,0,H-0.06), size(1,1,0.04), new THREE.MeshBasicMaterial({color:0xffffff, fog:false}), false);
+  panel(at(-1.36,0,1.3), size(0.04,0.4,0.5), dark, false);
+  const button = at(-1.3,0,1.3);
+  const knob = block(button.x,button.y,button.z,0.16,0.16,0.16, new THREE.MeshBasicMaterial({color:0xff2222, fog:false}));
+  const doors = [-1,1].map(s => block(0,1.2,0,1,2.4,1, metal));
+  lift = {c, a, at, size, knob, button, doors};
+  setDoors(0);
+}
+function setDoors(closed){
+  const w = 0.25 + 1.25*closed;
+  lift.doors.forEach((d,i) => {
+    d.position.copy(lift.at(1.42, (i ? 1 : -1)*(1.5 - w/2), 1.2));
+    d.scale.copy(lift.size(0.08, w, 2.4));
+  });
+}
+function pressButton(){
+  ride = 4; lift.knob.material.color.set(0x22ff66);
+  const p = lift.at(1.42,0,1.2), d = lift.size(0.1,C,2.4);
+  solid(p.x,p.y,p.z,d.x,d.y,d.z);
+  hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.8, 150));
+  say(level === LEVELS.length-1 ? 'المصعد طالع… للحرية!' : `المصعد طالع… المرحلة ${level+2}`, '#3f6', 4);
+}
+function canSee(from, to){
+  const dx = to.x-from.x, dz = to.z-from.z, len = Math.hypot(dx,dz);
+  if (len > 14) return false;
+  for (let d=0; d<len; d+=0.4) {
+    const [x,z] = cellOf(new V(from.x+dx*d/len, 0, from.z+dz*d/len));
+    if (grid[x]?.[z] !== 0) return false;
+  }
+  return true;
+}
+
+// مشهد القتل: الوحش يطلع قدام وجهك ويصرخ (الكاميرا ما تتحرك عشان ما تدوخ)
+const veil = new THREE.Mesh(new THREE.SphereGeometry(0.25,16,12),
+  new THREE.MeshBasicMaterial({color:0xaa0000, transparent:true, opacity:0, side:THREE.BackSide, depthTest:false, fog:false}));
+veil.renderOrder = 9; veil.visible = false; camera.add(veil);
+const DEATH = 3;
+function kill(m){
+  const f = camera.getWorldDirection(new V()).setY(0).normalize();
+  dying = {mesh:m.mesh, f, t:0};
+  sign.visible = false; vel.set(0,0,0); hands.forEach(h => h.anchor = null);
+  scream(0.4);
+  hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 1200));
+}
+function animateDeath(dt, head){
+  const d = dying, t = (d.t += dt), near = 1.1 - 0.45*Math.min(1, t/0.35), shake = t < 2.2 ? 0.035 : 0;
+  d.mesh.position.copy(head).addScaledVector(d.f, near);
+  d.mesh.position.x += (Math.random()-0.5)*shake;
+  d.mesh.position.y = head.y - 2.1 + (Math.random()-0.5)*shake;
+  d.mesh.rotation.set(0, Math.atan2(-d.f.x, -d.f.z), Math.sin(t*23)*0.12);
+  for (const {s, arm} of d.mesh.userData.limbs) arm.rotation.x = -1.9 + Math.sin(t*18 + s*2)*0.6;
+  veil.visible = true;
+  veil.material.color.set(t < 2.2 ? 0xaa0000 : 0x000000);
+  veil.material.opacity = t < 2.2 ? 0.08 + 0.2*Math.abs(Math.sin(t*9)) : Math.min(1, (t-2.2)/0.5);
+  if (t >= DEATH) {
+    dying = null; veil.visible = false;
+    buildLobby(); needSpawn = true; say('مسكك الوحش! ارجع حاول', '#f55');
+  }
 }
 
 function build(){
@@ -132,16 +290,17 @@ function build(){
     if (grid[x][z]) { block(x*C,H/2,z*C,C,H,C,wallMat); solid(x*C,H/2,z*C,C,H,C); }
     else if (x%2 && z%2 && Math.random() > level*0.18) block(x*C,H-0.02,z*C,1.2,0.04,0.5,lamp);
   }
+  decorate(n);
   const {d,q} = distances([1,1]);
   startPos = center([1,1]);
   const far = q.at(-1); exitPos = center(far);
-  block(exitPos.x,1.1,exitPos.z,1,2.2,0.25, new THREE.MeshBasicMaterial({color:0x22ff66, fog:false}));
+  ride = 0; makeLift(far);
   const max = d[far[0]][far[1]];
   const spots = q.filter(([x,z]) => d[x][z] >= max*0.5);
   monsters = Array.from({length:L.monsters}, () => {
     const cell = spots.splice(Math.random()*spots.length|0, 1)[0] ?? far;
     const mesh = makeMonster(); mesh.position.copy(center(cell));
-    return {mesh, cell, target:null};
+    return {mesh, cell, target:null, unseen:9};
   });
 }
 
@@ -221,7 +380,7 @@ function buildLobby(){
   const moon = ball(world, 1.5, new THREE.MeshBasicMaterial({color:0xfff6d8, fog:false}), 6, 18, -8);
   startPos = new V(mid,0,mid+1);
   board.position.set(mid,1.8,mid-4.85); world.add(board); drawBoard();
-  const help = textBoard(3, 2, [['كيف تلعب','#fd0'],['ادفع الأرض بيدينك','#fff'],['دوّر الباب الأخضر','#3f6'],['الوحش يسمع صوتك!','#f55'],['الزناد والقبضة تحرك أصابعك','#fff']]);
+  const help = textBoard(3, 2, [['FORKES','#fd0'],['ادفع الأرض بيدينك','#fff'],['دوّر المصعد واضغط الزر','#3f6'],['الوحش يسمع صوتك!','#f55'],['الزناد والقبضة تحرك أصابعك','#fff']]);
   help.position.set(mid-4.85, 1.7, mid); help.rotation.y = Math.PI/2;
   const list = textBoard(3, 2.3, [['المراحل','#fd0'], ...LEVELS.map((L,i) => [`${i+1}. ${L.name}${i<level?' ✔':i===level?' ◀':''}`, i<level?'#3f6':i===level?'#fd0':'#999'])]);
   list.position.set(mid, 1.7, mid+4.85); list.rotation.y = Math.PI;
@@ -277,6 +436,30 @@ const hands = [0,1].map(i => {
   c.addEventListener('disconnected', () => {h.src = null; h.anchor = null;});
   rig.add(c); scene.add(mesh); return h;
 });
+
+const torso = new THREE.Group(); scene.add(torso);
+ball(torso, 0.17, fur, 0,0,0, 1,1.25,0.75);
+ball(torso, 0.12, pad, 0,-0.01,-0.075, 1,1.25,0.5);
+const armGeo = new THREE.CylinderGeometry(0.04,0.055,1,10);
+const arms = hands.map(() => { const a = new THREE.Mesh(armGeo, fur); scene.add(a); return a; });
+function updateBody(head){
+  const f = camera.getWorldDirection(new V()).setY(0);
+  if (f.lengthSq() < 0.01) return;
+  f.normalize();
+  torso.position.copy(head).addScaledVector(f, -0.14); torso.position.y -= 0.5;
+  torso.rotation.y = Math.atan2(-f.x, -f.z);
+  const right = new V(-f.z, 0, f.x);
+  hands.forEach((h,i) => {
+    const a = arms[i]; a.visible = !!h.src; if (!h.src) return;
+    const side = h.src.handedness === 'left' ? -1 : 1;
+    const from = torso.position.clone().addScaledVector(right, side*0.17); from.y += 0.13;
+    const to = new V(0,0,0.2).applyQuaternion(h.mesh.quaternion).add(h.mesh.position);
+    const d = to.clone().sub(from), len = d.length();
+    a.position.copy(from).add(to).multiplyScalar(0.5);
+    a.scale.set(1, len, 1);
+    a.quaternion.setFromUnitVectors(new V(0,1,0), d.divideScalar(len || 1));
+  });
+}
 
 // يخرج الكرة من الصناديق، ويرجع اتجاه السطح إذا صار تصادم
 function collide(p, r){
@@ -363,14 +546,18 @@ function update(dt){
     return;
   }
 
-  // الباب
-  if (Math.hypot(head.x-exitPos.x, head.z-exitPos.z) < 0.9) {
-    hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 150));
-    if (level === LEVELS.length-1) { level = 0; buildLobby(); say('مبروك! هربت من الباكرومز 🎉', '#3f6', 8); }
-    else { level++; buildLobby(); say('عديت المرحلة! 👏', '#3f6'); }
-    needSpawn = true;
+  // المصعد: ادخل واضغط الزر
+  if (ride > 0) {
+    ride -= dt; setDoors(Math.min(1, (4-ride)/1.2));
+    if (ride <= 0) {
+      if (level === LEVELS.length-1) { level = 0; buildLobby(); say('مبروك! فزت في FORKES 🎉', '#3f6', 8); }
+      else { level++; sign.visible = false; build(); }
+      needSpawn = true;
+    }
     return;
   }
+  const inside = Math.abs(head.x-lift.c.x) < 1.4 && Math.abs(head.z-lift.c.z) < 1.4;
+  if (inside && hands.some(h => h.src && h.mesh.position.distanceTo(lift.button) < 0.25)) { pressButton(); return; }
 
   // الوحوش
   grace -= dt;
@@ -379,7 +566,8 @@ function update(dt){
   if (grid[pc[0]]?.[pc[1]] !== 0) return;
   const {d} = distances(pc);
   heard -= dt;
-  if (volume() > HEAR_AT) { if (heard <= 0) say('سمعك!! 👂', '#f33', 1.5); heard = 3; }
+  deaf -= dt;
+  if (deaf <= 0 && volume() > HEAR_AT) { if (heard <= 0) say('سمعك!! 👂', '#f33', 1.5); heard = 3; }
   for (const m of monsters) {
     const p = m.mesh.position;
     if (!m.target) {
@@ -389,14 +577,12 @@ function update(dt){
     }
     const same = m.cell[0] === pc[0] && m.cell[1] === pc[1];
     const goal = same ? new V(head.x,0,head.z) : center(m.target);
-    const step = goal.sub(p), len = step.length(), move = LEVELS[level].speed*1.4*(heard > 0 ? 1.6 : 1)*dt;
+    const step = goal.sub(p).setY(0), len = step.length(), move = LEVELS[level].speed*1.4*(heard > 0 ? 1.6 : 1)*dt;
     if (len > 0.001) { m.mesh.rotation.y = Math.atan2(step.x, step.z); p.addScaledVector(step, Math.min(1, move/len)); }
     if (len <= move || same) { m.cell = same ? cellOf(p) : m.target; m.target = null; }
-    if (Math.hypot(head.x-p.x, head.z-p.z) < 0.6) {
-      hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(1, 400));
-      buildLobby(); needSpawn = true; say('مسكك الوحش! ارجع حاول', '#f55');
-      return;
-    }
+    m.unseen += dt;
+    if (canSee(p, head)) { if (m.unseen > 4) scream(0.22); m.unseen = 0; }
+    if (Math.hypot(head.x-p.x, head.z-p.z) < 0.7) { kill(m); return; }
   }
 }
 
@@ -405,17 +591,20 @@ function spawn(){
   const head = headPos();
   rig.position.set(startPos.x - head.x, 0, startPos.z - head.z);
   vel.set(0,0,0); wasAnchored = false; hands.forEach(h => h.anchor = null);
-  grace = 6; heard = 0; needSpawn = false; audio?.resume();
-  if (!sign.visible) say(inLobby ? 'اللوبي — استعد!' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
+  grace = 6; heard = 0; needSpawn = false; sfx.resume();
+  if (!sign.visible) say(inLobby ? 'FORKES — استعد!' : `المرحلة ${level+1}/5 — ${LEVELS[level].name}`);
 }
 
-renderer.xr.addEventListener('sessionstart', () => needSpawn = true);
+renderer.xr.addEventListener('sessionstart', () => { sfx.resume(); needSpawn = true; });
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 1/30);
   if (renderer.xr.isPresenting && dt > 0) {
     renderer.xr.updateCamera(camera);
-    if (needSpawn) spawn(); else update(dt);
+    if (dying) animateDeath(dt, headPos()); else if (needSpawn) spawn(); else update(dt);
     if ((signTime -= dt) <= 0) sign.visible = false;
+    const eyePos = headPos();
+    for (const m of monsters) if (!dying && ride <= 0) animateMonster(m.mesh, dt, eyePos);
+    updateBody(eyePos);
     for (const m of monsters) for (const d of m.mesh.userData.drops) {
       d.position.y -= dt*1.2; if (d.position.y < 0.03) d.position.y = d.userData.top;
     }
