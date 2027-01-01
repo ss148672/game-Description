@@ -10,6 +10,7 @@
 <script type="module">
 import * as THREE from 'three';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
+import {Reflector} from 'three/addons/objects/Reflector.js';
 import {ConvexGeometry} from 'three/addons/geometries/ConvexGeometry.js';
 
 const V = THREE.Vector3;
@@ -30,10 +31,10 @@ const boxes = [];
 const C = 3, H = 3;                       // حجم الخلية وارتفاع السقف
 const LEVELS = [
   {name:'الردهة الصفراء', n:11, monsters:1, speed:0.9, wall:0xc9b458, floor:0x8a7a3a, sky:0x3a3418, light:2.2},
-  {name:'المستودع',       n:13, monsters:2, speed:1.1, wall:0x8c8c88, floor:0x55554f, sky:0x1c1c1c, light:1.7},
-  {name:'المسبح',         n:13, monsters:2, speed:1.4, wall:0xbfe3e6, floor:0x3b8f9c, sky:0x123a40, light:1.6},
-  {name:'الأنابيب',       n:15, monsters:3, speed:1.6, wall:0x7a4a36, floor:0x38241c, sky:0x140a06, light:1.3},
-  {name:'الظلام',         n:17, monsters:4, speed:1.8, wall:0x4a4438, floor:0x1f1c17, sky:0x000000, light:0.8},
+  {name:'المستودع',       n:13, monsters:1, speed:1.1, wall:0x8c8c88, floor:0x55554f, sky:0x1c1c1c, light:1.7},
+  {name:'المسبح',         n:13, monsters:1, speed:1.4, wall:0xbfe3e6, floor:0x3b8f9c, sky:0x123a40, light:1.6},
+  {name:'الأنابيب',       n:15, monsters:1, speed:1.6, wall:0x7a4a36, floor:0x38241c, sky:0x140a06, light:1.3},
+  {name:'الظلام',         n:17, monsters:1, speed:1.8, wall:0x4a4438, floor:0x1f1c17, sky:0x000000, light:0.8},
 ];
 const light = new THREE.HemisphereLight(0xffffff, 0x554422, 2); scene.add(light);
 scene.children.filter(o => o.isHemisphereLight && o !== light).forEach(o => scene.remove(o));
@@ -174,6 +175,8 @@ function makeMonkey(){
     bar(fake, mfur, [s*0.14,0.45,0], [s*0.18,0.02,0.05], 0.11, 0.08);
   }
   ball(fake, 0.25, orange, 0,1.4,0, 1.05,0.65,1.05); ball(fake, 0.05, new THREE.MeshBasicMaterial({color:0xfff3a0}), 0,1.48,0.23);
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.19,0.05,8,20), new THREE.MeshLambertMaterial({color:0xd8262f}));
+  scarf.rotation.x = Math.PI/2; scarf.position.y = 1.03; fake.add(scarf);
   return fake;
 }
 function makeMimic(){
@@ -394,9 +397,10 @@ function animateDeath(dt, head){
 
 let mode = 'escape', prey = [], huntTime = 0;
 const HUNT_SECONDS = 120;
-const skins = [fur.map, pad.map];
+let playerColor = 0x2f7fe0;
+const PAD_COLOR = 0x2b2f38;
 function setSkin(wolf){
-  [fur,pad].forEach((m,i) => { m.map = wolf ? null : skins[i]; m.color.set(wolf ? [0x2c0f5c,0x3d1a75][i] : 0xffffff); m.needsUpdate = true; });
+  [fur,pad].forEach((m,i) => { m.map = null; m.color.set(wolf ? [0x2c0f5c,0x3d1a75][i] : [playerColor, PAD_COLOR][i]); m.needsUpdate = true; });
 }
 function spawnPrey(){
   const {d,q} = distances([1,1]);
@@ -588,8 +592,68 @@ let modeButtons = [];
 function showMode(){
   for (const b of modeButtons) { b.knob.material.color.set(b.mode === mode ? 0x22ff66 : 0xff2222); }
 }
+let lobbyAnim = [], colorButtons = [], mirror = null, myHead = null;
+function makeMirror(){
+  if (mirror) return mirror;
+  mirror = new Reflector(new THREE.PlaneGeometry(2.4,2.4), {textureWidth:768, textureHeight:768, color:0xbbbbbb, clipBias:0.003});
+  // راسك ما ينشاف إلا في المراية، عشان ما يغطي عيونك
+  const draw = mirror.onBeforeRender;
+  mirror.onBeforeRender = (...args) => {
+    if (myHead) myHead.visible = true;
+    draw.apply(mirror, args);
+    if (myHead) myHead.visible = false;
+  };
+  return mirror;
+}
+const COLORS = [0x2f7fe0, 0xe0392f, 0x2fbf5a, 0xf2c21a, 0xe85fc0, 0xf2f2f2];
+function decorateLobby(mid, textBoard){
+  const lambert = c => new THREE.MeshLambertMaterial({color:c}), glow = c => new THREE.MeshBasicMaterial({color:c, fog:false});
+  const wood = lambert(0x9a6b3c), plank = lambert(0x7d5330), stone = lambert(0x666870), rope = lambert(0xc9a66b);
+  // أرضية ألواح
+  for (let i=-7;i<=7;i++) block(mid+i*0.6, 0.025, mid, 0.56, 0.01, 9 - Math.abs(i)*0.45, i%2 ? wood : plank);
+  // نار المخيم خارج المدخل
+  const fx = mid+8.5, fz = mid;
+  for (let k=0;k<9;k++) { const a = k*Math.PI*2/9; ball(world, 0.18, stone, fx+0.7*Math.cos(a), 0.1, fz+0.7*Math.sin(a), 1,0.7,1); }
+  for (const a of [0.4,-0.6,1.7]) bar(world, plank, [fx-0.5*Math.cos(a),0.12,fz-0.5*Math.sin(a)], [fx+0.5*Math.cos(a),0.22,fz+0.5*Math.sin(a)], 0.09, 0.09);
+  const flames = [0xff4400,0xff8800,0xffdd33].map((c,i) => { const f = new THREE.Mesh(new THREE.ConeGeometry(0.42-i*0.11, 1.1-i*0.2, 7), glow(c)); f.position.set(fx, 0.65-i*0.08, fz+i*0.06); world.add(f); return f; });
+  const fire = new THREE.PointLight(0xff7722, 12, 12); fire.position.set(fx,1.2,fz); world.add(fire);
+  lobbyAnim.push(t => { flames.forEach((f,i) => { f.scale.set(1, 0.85+0.25*Math.sin(t*(11+i*3)+i), 1); f.rotation.y = t*(2+i); }); fire.intensity = 11 + Math.sin(t*17)*2 + Math.sin(t*7)*2; });
+  // نجوم ويراعات
+  const starGeo = new THREE.BufferGeometry().setFromPoints(Array.from({length:350}, () => new V(mid+(Math.random()-0.5)*70, 13+Math.random()*15, mid+(Math.random()-0.5)*70)));
+  world.add(new THREE.Points(starGeo, new THREE.PointsMaterial({color:0xffffff, size:0.18, fog:false})));
+  const flies = Array.from({length:35}, () => ({m:ball(world, 0.035, glow(0xccff55), 0,0,0), x:2+Math.random()*26, y:0.8+Math.random()*3, z:2+Math.random()*26, p:Math.random()*9}));
+  lobbyAnim.push(t => flies.forEach(f => { f.m.position.set(f.x+Math.sin(t*0.5+f.p), f.y+Math.sin(t*1.3+f.p)*0.4, f.z+Math.cos(t*0.4+f.p)); f.m.visible = Math.sin(t*3+f.p) > -0.5; }));
+  // طابق ثاني حوالين الجذع، وحبال متدلية
+  for (let k=3;k<22;k+=1) { const a = k*Math.PI/12, x = mid+7.3*Math.cos(a), z = mid+7.3*Math.sin(a); block(x,3.5,z,1.9,0.18,1.9,wood); solid(x,3.5,z,1.9,0.18,1.9);
+    if (k%3 === 0) { block(x,4.25,z,0.12,1.3,0.12,plank); ball(world, 0.16, glow(0xffcc66), x,5,z); } }
+  for (const [x,z] of [[mid+9,mid-7],[mid-9,mid+7],[mid-8,mid-8]]) { block(x,3.4,z,0.07,4,0.07,rope); ball(world, 0.22, rope, x,1.4,z); }
+  // اسم اللعبة كبير
+  const title = textBoard(5, 1.2, [['🐵 FORKES 🐺','#fd0']]); title.position.set(mid, 5.2, mid-6);
+  // تمثال شخصيتك وأزرار الألوان
+  const statue = makeMonkey(), sx = mid+3.3, sz = mid+2.6; statue.position.set(sx, 0.3, sz); world.add(statue);
+  // المراية
+  const glass = makeMirror(), mp = new V(mid+3.32, 1.35, mid-3.32);
+  glass.position.copy(mp); glass.rotation.y = -Math.PI/4; world.add(glass);
+  const frame = new THREE.Mesh(new THREE.PlaneGeometry(2.6,2.6), glow(0xd4a017));
+  frame.position.set(mp.x+0.03, mp.y, mp.z-0.03); frame.rotation.y = -Math.PI/4; world.add(frame);
+  // اسم OWNER ذهبي فوق شخصيتك
+  const tagCv = document.createElement('canvas'); tagCv.width = 512; tagCv.height = 128;
+  const tc = tagCv.getContext('2d'); tc.font = 'bold 96px sans-serif'; tc.textAlign = 'center';
+  tc.lineWidth = 10; tc.strokeStyle = '#3a2800'; tc.strokeText('👑 OWNER', 256, 96); tc.fillStyle = '#ffcc00'; tc.fillText('👑 OWNER', 256, 96);
+  const owner = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(tagCv), fog:false}));
+  owner.scale.set(1.3, 0.33, 1); owner.position.set(sx, 2.3, sz); world.add(owner);
+  block(sx,0.15,sz,1.2,0.3,1.2,stone);
+  const parts = []; statue.traverse(o => { if (o.isMesh && o.material.color.getHex() === 0x7a4f2f) parts.push(o); });
+  const paint = () => parts.forEach(o => o.material.color.set(playerColor));
+  paint(); lobbyAnim.push(t => statue.rotation.y = Math.sin(t*0.8)*0.7 + Math.PI*1.25);
+  colorButtons = COLORS.map((color,i) => {
+    const pos = new V(mid+1.3+i*0.42, 1.0, mid+3.9);
+    block(pos.x, 0.47, pos.z, 0.1, 0.94, 0.1, plank); ball(world, 0.13, glow(color), pos.x, pos.y, pos.z);
+    return {color, pos, paint};
+  });
+}
 function buildLobby(){
-  prey = [];
+  prey = []; lobbyAnim = [];
   inLobby = true; timer = LOBBY_SECONDS; shownSecs = -1;
   world.clear(); boxes.length = 0; monsters = [];
   scene.background = new THREE.Color(0x14233f); scene.fog = new THREE.Fog(0x14233f, 18, 55); light.intensity = 2.2;
@@ -639,6 +703,7 @@ function buildLobby(){
     bar(world, bark, [mid+6.5*Math.cos(a), 1.2, mid+6.5*Math.sin(a)], [mid+8.3*Math.cos(a), 0, mid+8.3*Math.sin(a)], 0.35, 0.1);
     if (k % 3 === 0) { const x = mid+5*Math.cos(a), z = mid+5*Math.sin(a); block(x,0.12,z,0.06,0.24,0.06,wood); ball(world, 0.14, capMat, x,0.27,z, 1,0.5,1); }
   }
+  decorateLobby(mid, textBoard);
   startPos = new V(mid,0,mid+1);
   board.position.set(mid,1.8,mid-4.85); world.add(board); drawBoard();
   const help = textBoard(3, 2, [['FORKES','#fd0'],['ادفع الأرض بيدينك','#fff'],['دوّر المصعد واضغط الزر','#3f6'],['الوحش يسمع صوتك!','#f55'],['الزناد والقبضة تحرك أصابعك','#fff']]);
@@ -663,6 +728,7 @@ const pad = new THREE.MeshLambertMaterial({map:hairTexture('#d9a878','#ecc59c','
 const nail = new THREE.MeshLambertMaterial({color:0x2a1a10});
 const tuftGeo = new THREE.ConeGeometry(0.014,0.07,4);
 function tufts(parent, n, rx, ry, rz, from=-2){
+  return;   // الشخصية ملساء بدون شعر
   // InstancedMesh: كل الشعر ينرسم مرة وحدة عشان ما تعلق النظارة
   const hair = new THREE.InstancedMesh(tuftGeo, fur, n), o = new THREE.Object3D(), from_ = Math.max(from, -1);
   for (let i=0;i<n;i++) {
@@ -699,6 +765,7 @@ function makeHand(){
   ball(g, 0.05, pad, 0,-0.022,0.01, 1,0.45,1.05);
   capsule(g, 0.042, 0.1, fur, 0.13);                // الساعد
   for (const x of [-0.033,0.033]) ball(g, 0.027, fur, x,0.012,-0.048);
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.046,0.012,6,18), new THREE.MeshLambertMaterial({color:0xffd21a})); band.position.z = 0.085; g.add(band);
   const cuff = new THREE.Group(); cuff.position.z = 0.09; g.add(cuff); tufts(cuff, 45, 0.045,0.045,0.05);
   const thumbBase = new THREE.Group(); g.add(thumbBase);
   const fingers = [finger(g,-0.033,-0.05), finger(g,0.033,-0.05), finger(thumbBase,0,0)];
@@ -728,11 +795,15 @@ const hands = [0,1].map(i => {
   rig.add(c); scene.add(mesh); return h;
 });
 
+fur.map = pad.map = null; fur.color.set(0x2f7fe0); pad.color.set(0x2b2f38);
 const torso = new THREE.Group(); scene.add(torso);
 ball(torso, 0.18, fur, 0,0.04,0, 1.15,1,0.8);
 ball(torso, 0.13, fur, 0,-0.18,0, 1,1.15,0.8);
 ball(torso, 0.12, pad, 0,-0.04,-0.095, 1,1.5,0.5);
 for (const x of [-0.19,0.19]) ball(torso, 0.08, fur, x,0.13,0);
+const scarfMat = new THREE.MeshLambertMaterial({color:0xd8262f}), gold = new THREE.MeshBasicMaterial({color:0xffd21a});
+const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.12,0.035,8,20), scarfMat); scarf.rotation.x = Math.PI/2; scarf.position.y = 0.21; torso.add(scarf);
+const badge = new THREE.Mesh(new THREE.OctahedronGeometry(0.045), gold); badge.scale.z = 0.35; badge.position.set(0,0.04,-0.16); torso.add(badge);
 tufts(torso, 160, 0.2,0.2,0.14, -0.3);
 const limb = (r1, r2) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r2,r1,1,12), fur); scene.add(m); return m; };
 const joint = r => { const g = new THREE.Group(); ball(g, r, fur, 0,0,0); tufts(g, 25, r,r,r); scene.add(g); return g; };
@@ -741,6 +812,23 @@ function stretch(mesh, from, to){
   mesh.position.copy(from).add(to).multiplyScalar(0.5); mesh.scale.set(1, len, 1);
   mesh.quaternion.setFromUnitVectors(new V(0,1,0), d.divideScalar(len || 1));
 }
+// راسك (يبان في المراية بس)
+myHead = new THREE.Group(); myHead.visible = false; scene.add(myHead);
+{
+  const white = new THREE.MeshBasicMaterial({color:0xffffff}), black = new THREE.MeshBasicMaterial({color:0x050505});
+  ball(myHead, 0.15, fur, 0,0,0.03);
+  ball(myHead, 0.09, pad, 0,-0.045,-0.09, 1.15,0.8,0.8);
+  for (const s of [-1,1]) {
+    ball(myHead, 0.055, fur, s*0.16,0.02,0.03);
+    ball(myHead, 0.03, white, s*0.055,0.035,-0.11); ball(myHead, 0.016, black, s*0.055,0.035,-0.137);
+  }
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
+  const c = cv.getContext('2d'); c.translate(512,0); c.scale(-1,1);     // معكوس عشان ينقرأ صح في المراية
+  c.font = 'bold 96px sans-serif'; c.textAlign = 'center'; c.lineWidth = 10; c.strokeStyle = '#3a2800';
+  c.strokeText('👑 OWNER', 256, 96); c.fillStyle = '#ffcc00'; c.fillText('👑 OWNER', 256, 96);
+  const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv), fog:false}));
+  tag.scale.set(0.6, 0.15, 1); tag.position.y = 0.3; myHead.add(tag);
+}
 const arms = hands.map(() => ({upper:limb(0.065,0.05), lower:limb(0.05,0.042), elbow:joint(0.052)}));
 const legs = [-1,1].map(s => ({s, upper:limb(0.08,0.06), lower:limb(0.06,0.04), knee:joint(0.06), foot:joint(0.065)}));
 const tail = Array.from({length:7}, (_,i) => joint(0.05 - i*0.005));
@@ -748,6 +836,7 @@ function updateBody(head){
   const f = camera.getWorldDirection(new V()).setY(0);
   if (f.lengthSq() < 0.01) return;
   f.normalize();
+  myHead.position.copy(head); camera.getWorldQuaternion(myHead.quaternion);
   torso.position.copy(head).addScaledVector(f, -0.15); torso.position.y -= 0.5;
   torso.rotation.y = Math.atan2(-f.x, -f.z);
   const right = new V(-f.z, 0, f.x), at = (x,y,z) => torso.position.clone().addScaledVector(right,x).addScaledVector(f,z).setY(torso.position.y+y);
@@ -851,6 +940,11 @@ function update(dt){
 
   if (inLobby) {
     timer -= dt; drawBoard();
+    lobbyAnim.forEach(f => f(performance.now()/1000));
+    for (const b of colorButtons) if (b.color !== playerColor && hands.some(h => h.src && h.mesh.position.distanceTo(b.pos) < 0.22)) {
+      playerColor = b.color; setSkin(mode === 'hunt'); b.paint();
+      hands.forEach(h => h.src?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 80)); say('تم تغيير اللون 🎨', '#3f6', 1.5);
+    }
     for (const b of modeButtons) {
       if (timer > 3 && hands.some(h => h.src && h.mesh.position.distanceTo(b.pos) < 0.25)) {
         mode = b.mode; if (mode === 'hunt') level = 0; timer = 3; shownSecs = -1; setSkin(mode === 'hunt'); showMode();
